@@ -34,7 +34,28 @@ Ypk文件放入游戏的**expansions文件夹**内（如无，可先新建再放
 
 # **参考资料**
 
+[408环境资讯站](https://masteryuten.github.io/ygo408/)
 
+[408环境介绍](https://masteryuten.github.io/ygo408/Articles/Notices/Intro.html)
+
+[线上决斗指南](https://masteryuten.github.io/ygo408/Articles/Notices/Online.html)
+
+[三战之才模式介绍](https://masteryuten.github.io/ygo408/Articles/Modification/2.2026-6-26/2.2026-6-26.html)
+
+# **约战群组**
+
+■408环境（经典卡池·现代规则）  
+▷ 大师规则2020 | 2006.3禁卡表 | 第四期卡池（至2006.4）  
+全国②群（千人交流社区）：708942347  
+
+■506环境（经典卡池·现代规则）  
+▷ 大师规则2020 | 2007.9禁卡表 | 卡池截止2007.8.9，含TCG503至506先行卡  
+约牌群：200543659  
+
+■三战之才：GOAT（2005）×408（2006）×506（2007）  
+▷ 大师规则2020 | 跨环境：新规GOAT×408×506  
+▷ 新规GOAT：2005.4 TCG禁卡表 | 卡池：2005年8月5日止TCG环境 + 若干单卡（详见群公告）  
+约牌群：1101164721  
 
 # **更新历史（含上传github前的部分）**
 
