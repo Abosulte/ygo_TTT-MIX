@@ -136,7 +136,6 @@ jobs:
         run: |
           python tools/build_lflist.py \
             --cards /tmp/cards.cdb \
-            --extra TTT-MIX/*.cdb \
             --rules tools/lflist-rules.json \
             --lflist /tmp/lflist.baseline.conf \
             --out TTT-MIX/lflist.conf \
@@ -146,7 +145,6 @@ jobs:
         run: |
           python tools/verify_lflist.py \
             --cards /tmp/cards.cdb \
-            --extra TTT-MIX/*.cdb \
             --rules tools/lflist-rules.json \
             --lflist TTT-MIX/lflist.conf \
             --baseline /tmp/lflist.baseline.conf \
