@@ -34,6 +34,18 @@ def check_counts(n_universe: int, n_alts: int) -> None:
                  f"{MIN_ALTS}~{MAX_ALTS}，检查 alias/文本比对是否失效")
 
 
+def check_declared(declared: set[Path]) -> None:
+    """TTT-MIX 下的每个 cdb 都必须在 rules 里登记，否则会被当成环境外卡全禁。"""
+    if not declared:
+        return
+    ttt = sorted(declared)[0].parent
+    undeclared = sorted({p.resolve() for p in ttt.glob("*.cdb")} - declared)
+    if undeclared:
+        names = "\n  ".join(p.name for p in undeclared)
+        sys.exit(f"[错误] 以下 cdb 没登记在 lflist-rules.json（pools 或 aux）：\n  {names}\n"
+                 f"未登记会被当成环境外卡，全部分段禁用")
+
+
 def open_cdb(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
 

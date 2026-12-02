@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-from lflist_common import check_counts, open_cdb, read_alts
+from lflist_common import check_counts, check_declared, open_cdb, read_alts
 
 ENTRY_RE = re.compile(r"^\s*(\d{1,9})\s+([0-3])(?:\s*--.*)?$")
 
@@ -52,7 +52,6 @@ def load(path: Path) -> tuple[list[str], dict[str, dict[int, int]]]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cards", required=True)
-    ap.add_argument("--extra", nargs="*", default=[])
     ap.add_argument("--rules", required=True)
     ap.add_argument("--lflist", required=True)
     ap.add_argument("--baseline")
@@ -61,7 +60,16 @@ def main() -> int:
 
     rules = json.loads(Path(args.rules).read_text(encoding="utf-8"))
     base = Path(args.rules).resolve().parent
-    universe = ids_of([args.cards] + list(args.extra))
+
+    def resolve(p: str) -> Path:
+        return (base / p).resolve() if not Path(p).is_absolute() else Path(p).resolve()
+
+    sections = rules["sections"]
+    declared = {resolve(p) for r in sections for p in r["pools"]}
+    declared |= {resolve(p) for p in rules.get("aux", [])}
+    check_declared(declared)
+
+    universe = ids_of([args.cards, *sorted(declared)])
     alts = read_alts(Path(args.cards))
     order, data = load(Path(args.lflist))
     _, baseline = load(Path(args.baseline)) if args.baseline else ([], {})
@@ -71,16 +79,16 @@ def main() -> int:
     check_counts(len(universe), len(alts))
 
     errors: list[str] = []
-    want = [r["title"] for r in rules["sections"]]
+    want = [r["title"] for r in sections]
     if order != want:
         errors.append(f"分段标题/顺序变化：期望 {want}，实际 {order}")
 
-    for rule in rules["sections"]:
+    for rule in sections:
         title = rule["title"]
         if title not in data:
             continue
         sec = data[title]
-        pool = ids_of([base / p if not Path(p).is_absolute() else Path(p) for p in rule["pools"]])
+        pool = ids_of([resolve(p) for p in rule["pools"]])
         missing = [i for i in (universe - pool - alts) if sec.get(i) != 0]
         if missing:
             errors.append(f"{title}: {len(missing)} 张环境外卡未禁用，示例 {missing[:5]}")

@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-from lflist_common import check_counts, open_cdb, read_alts
+from lflist_common import check_counts, check_declared, open_cdb, read_alts
 
 ENTRY_RE = re.compile(r"^\s*(\d{1,9})\s+([0-3])(?:\s*--\s*(.*?))?\s*$")
 
@@ -71,8 +71,9 @@ def parse_lflist(path: Path) -> tuple[list[str], list[Section]]:
                 cur.markers["semi"] = s
             elif "limit" in s.lower():
                 cur.markers["limit"] = s
-            else:
+            elif "forbidden" in s.lower():
                 cur.markers["forbidden"] = s
+            # 其它注释直接丢掉，避免它把上面的标记顶掉
             continue
         m = ENTRY_RE.match(s)
         if not m:
@@ -151,20 +152,26 @@ def main() -> int:
     ap.add_argument("--lflist", required=True, help="现有 lflist.conf，提供限/准限与排版风格")
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", help="输出 markdown 报告")
-    ap.add_argument("--extra", nargs="*", default=[], help="随包分发的其它 cdb，其卡号也计入全集")
     ap.add_argument("--no-keep-existing", action="store_true",
                     help="只以 cards.cdb 为全集；默认并入旧表卡号，防上游缺卡导致误放行")
     args = ap.parse_args()
 
     rules = json.loads(Path(args.rules).read_text(encoding="utf-8"))
     base = Path(args.rules).resolve().parent
+
+    def resolve(p: str) -> Path:
+        return (base / p).resolve() if not Path(p).is_absolute() else Path(p).resolve()
+
+    sections = rules["sections"]
+    declared = {resolve(p) for r in sections for p in r["pools"]}
+    declared |= {resolve(p) for p in rules.get("aux", [])}
+    check_declared(declared)
+
     header, old_sections = parse_lflist(Path(args.lflist))
 
-    universe = read_ids([args.cards])
+    universe = read_ids([args.cards, *sorted(declared)])
     if not universe:
         sys.exit("[错误] 全集卡库为空，检查 --cards 路径")
-    if args.extra:
-        universe |= read_ids(args.extra)
     if not args.no_keep_existing and old_sections:
         universe |= set().union(*[set(s.limits) for s in old_sections])
 
@@ -176,9 +183,9 @@ def main() -> int:
     lines: list[str] = list(header)
     reports: list[str] = []
 
-    for rule in rules["sections"]:
+    for rule in sections:
         title = rule["title"]
-        pool = read_ids([base / p if not Path(p).is_absolute() else Path(p) for p in rule["pools"]])
+        pool = read_ids([resolve(p) for p in rule["pools"]])
         if not pool:
             sys.exit(f"[错误] 分段 {title} 的卡池为空")
         sec = old_by_title.get(title) or Section(title)
@@ -191,7 +198,7 @@ def main() -> int:
 
         reports.append(
             f"### {title}\n"
-            f"- 卡池 {st['pool']} 张（其中异画 {st['pool_alts']} 张，已按 alias 处理、不写行；"
+            f"- 卡池 {st['pool']} 张（剔除异画卡后 {st['pool'] - st['pool_alts']} 张，异画卡 {st['pool_alts']} 张；"
             f"全集异画共 {len(alts)} 张），全集 {len(universe)} 张\n"
             f"- 禁卡 {st['forbidden']}（环境内禁卡 {st['env_forbidden']}，"
             f"环境外自动禁 {st['ext_forbidden']}）\n"
