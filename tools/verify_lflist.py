@@ -6,7 +6,7 @@
 2. 「全集 - 卡池」的每张卡都被写成 0（防漏禁），异画除外——它们不写行
 3. 环境内卡的限制状态只允许 0 → 不写（且只对异画开口子），其余变化一律判错
 4. 单次新增禁卡不超过阈值
-5. 表里不许出现异画卡号（写了只会误伤，见 lflist_common）
+5. 表里不许出现异画或衍生物卡号（前者只会误伤，后者根本不能进卡组）
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-from lflist_common import check_counts, check_declared, open_cdb, read_alts
+from lflist_common import check_counts, check_declared, open_cdb, read_alts, read_tokens
 
 ENTRY_RE = re.compile(r"^\s*(\d{1,9})\s+([0-3])(?:\s*--.*)?$")
 
@@ -71,12 +71,13 @@ def main() -> int:
 
     universe = ids_of([args.cards, *sorted(declared)])
     alts = read_alts(Path(args.cards))
+    tokens = read_tokens(Path(args.cards))
     order, data = load(Path(args.lflist))
     _, baseline = load(Path(args.baseline)) if args.baseline else ([], {})
     # 与生成端同口径：旧表卡号也计入全集。
     if baseline:
         universe |= set().union(*[set(s) for s in baseline.values()])
-    check_counts(len(universe), len(alts))
+    check_counts(len(universe), len(alts), rules.get("sanity"))
 
     errors: list[str] = []
     want = [r["title"] for r in sections]
@@ -89,13 +90,13 @@ def main() -> int:
             continue
         sec = data[title]
         pool = ids_of([resolve(p) for p in rule["pools"]])
-        missing = [i for i in (universe - pool - alts) if sec.get(i) != 0]
+        missing = [i for i in (universe - pool - alts - tokens) if sec.get(i) != 0]
         if missing:
             errors.append(f"{title}: {len(missing)} 张环境外卡未禁用，示例 {missing[:5]}")
 
-        leftover = [i for i in alts if i in sec]
+        leftover = [i for i in (alts | tokens) if i in sec]
         if leftover:
-            errors.append(f"{title}: 出现了 {len(leftover)} 个异画卡号，示例 {leftover[:5]}")
+            errors.append(f"{title}: 出现了 {len(leftover)} 个异画/衍生物卡号，示例 {leftover[:5]}")
 
         old = baseline.get(title)
         if old:
@@ -105,17 +106,17 @@ def main() -> int:
                 if old.get(cid, 3) != sec.get(cid, 3)
                 # 只有异画的死条目可以被清掉：异画的可用性由本体决定，
                 # 普通卡的环境内禁卡被放行一定是 bug。
-                and not (old.get(cid, 3) == 0 and sec.get(cid, 3) == 3 and cid in alts)
+                and not (old.get(cid, 3) == 0 and sec.get(cid, 3) == 3 and (cid in alts or cid in tokens))
             ]
             if changed:
                 errors.append(f"{title}: 环境内卡的限制状态被改动，示例 {changed[:5]}")
 
             sem = [cid for cid in (set(old) | set(sec))
-                   if old.get(cid, 3) != sec.get(cid, 3) and cid not in alts]
+                   if old.get(cid, 3) != sec.get(cid, 3) and cid not in alts and cid not in tokens]
         else:
             sem = []
 
-        new = [i for i in (universe - pool - alts) if i not in baseline.get(title, {})]
+        new = [i for i in (universe - pool - alts - tokens) if i not in baseline.get(title, {})]
         if len(new) > args.max_new:
             errors.append(f"{title}: 新增禁卡 {len(new)} 张，超过阈值 {args.max_new}")
         print(f"[检查] {title}: 卡池 {len(pool)}，表内 {len(sec)}，"

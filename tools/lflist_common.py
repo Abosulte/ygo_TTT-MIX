@@ -17,21 +17,25 @@ MARKER_RE = re.compile(r"\s*★[^\n]*环境\s*$")
 TYPE_TOKEN = 0x4000
 
 # 合理性区间：上游卡库或异画判定一旦异常（字段改名、texts 缺失），差集会跟着失真。
-MIN_UNIVERSE, MAX_UNIVERSE = 10000, 30000
-MIN_ALTS, MAX_ALTS = 400, 1200
+# 游戏扩容后在这里改，不用动代码。
+DEFAULT_SANITY = {"universe": [10000, 30000], "alts": [400, 1200]}
 
 
 def norm(text: str | None) -> str:
     return MARKER_RE.sub("", (text or "").replace("\r\n", "\n").replace("\r", "\n")).strip()
 
 
-def check_counts(n_universe: int, n_alts: int) -> None:
-    if not MIN_UNIVERSE <= n_universe <= MAX_UNIVERSE:
-        sys.exit(f"[错误] 全集 {n_universe} 张，超出合理区间 "
-                 f"{MIN_UNIVERSE}~{MAX_UNIVERSE}，检查 cards.cdb 是否完整")
-    if not MIN_ALTS <= n_alts <= MAX_ALTS:
-        sys.exit(f"[错误] 识别到异画 {n_alts} 张，超出合理区间 "
-                 f"{MIN_ALTS}~{MAX_ALTS}，检查 alias/文本比对是否失效")
+def check_counts(n_universe: int, n_alts: int, sanity: dict | None = None) -> None:
+    s = {**DEFAULT_SANITY, **(sanity or {})}
+    lo, hi = s["universe"]
+    if not lo <= n_universe <= hi:
+        sys.exit(f"[错误] 全集 {n_universe} 张，超出合理区间 {lo}~{hi}。\n"
+                 f"确认数据无误的话，改 tools/lflist-rules.json 里的 sanity.universe")
+    lo, hi = s["alts"]
+    if not lo <= n_alts <= hi:
+        sys.exit(f"[错误] 识别到异画 {n_alts} 张，超出合理区间 {lo}~{hi}。\n"
+                 f"确认数据无误的话，改 tools/lflist-rules.json 里的 sanity.alts；"
+                 f"数量明显偏少时优先怀疑 alias/文本比对失效")
 
 
 def check_declared(declared: set[Path]) -> None:
@@ -72,3 +76,12 @@ def read_alts(path: Path) -> set[int]:
         if row[2:8] == base[2:8] and row[8] == base[8] and norm(row[9]) == norm(base[9]):
             alts.add(cid)
     return alts
+
+
+def read_tokens(path: Path) -> set[int]:
+    """衍生物：不能放进卡组，不需要禁限条目。"""
+    con = open_cdb(path)
+    try:
+        return {int(r[0]) for r in con.execute("SELECT id FROM datas WHERE type & 0x4000")}
+    finally:
+        con.close()

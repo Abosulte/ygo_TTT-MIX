@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-from lflist_common import check_counts, check_declared, open_cdb, read_alts
+from lflist_common import check_counts, check_declared, open_cdb, read_alts, read_tokens
 
 ENTRY_RE = re.compile(r"^\s*(\d{1,9})\s+([0-3])(?:\s*--\s*(.*?))?\s*$")
 
@@ -94,14 +94,14 @@ def parse_lflist(path: Path) -> tuple[list[str], list[Section]]:
 
 
 def build_section(sec: Section, pool: set[int], universe: set[int], names: dict[int, str],
-                  alts: set[int]) -> list[str]:
+                  alts: set[int], tokens: set[int]) -> list[str]:
     forbidden: dict[int, str] = {}
     limited: list[int] = []
     semi: list[int] = []
     dropped: list[int] = []
 
     for cid, lim in sec.limits.items():
-        if cid in alts:
+        if cid in alts or cid in tokens:
             continue
         if cid in pool:
             if lim == 0:
@@ -114,7 +114,7 @@ def build_section(sec: Section, pool: set[int], universe: set[int], names: dict[
             dropped.append(cid)
             forbidden[cid] = sec.comments.get(cid, "")
 
-    for cid in universe - pool - alts:
+    for cid in universe - pool - alts - tokens:
         forbidden.setdefault(cid, "")
 
     def fmt(cid: int, lim: int, name: str) -> str:
@@ -135,6 +135,7 @@ def build_section(sec: Section, pool: set[int], universe: set[int], names: dict[
     sec.stats = {
         "pool": len(pool),
         "pool_alts": len(pool & alts),
+        "pool_tokens": len(pool & tokens),
         "forbidden": len(forbidden),
         "env_forbidden": env_forbidden,
         "ext_forbidden": len(forbidden) - env_forbidden,
@@ -177,8 +178,10 @@ def main() -> int:
 
     names = read_names(Path(args.cards))
     alts = read_alts(Path(args.cards))
-    check_counts(len(universe), len(alts))
+    tokens = read_tokens(Path(args.cards))
+    check_counts(len(universe), len(alts), rules.get("sanity"))
     old_by_title = {s.title: s for s in old_sections}
+    known = read_ids([args.cards, *sorted(declared)])
 
     lines: list[str] = list(header)
     reports: list[str] = []
@@ -190,16 +193,17 @@ def main() -> int:
             sys.exit(f"[错误] 分段 {title} 的卡池为空")
         sec = old_by_title.get(title) or Section(title)
 
-        new_ids = sorted((universe - pool - alts) - set(sec.limits))
+        new_ids = sorted((universe - pool - alts - tokens) - set(sec.limits))
         lines.append(f"!{title}")
-        lines.extend(build_section(sec, pool, universe, names, alts))
+        lines.extend(build_section(sec, pool, universe, names, alts, tokens))
         lines.append("")
         st = sec.stats
 
         reports.append(
             f"### {title}\n"
-            f"- 卡池 {st['pool']} 张（剔除异画卡后 {st['pool'] - st['pool_alts']} 张，异画卡 {st['pool_alts']} 张；"
-            f"全集异画共 {len(alts)} 张），全集 {len(universe)} 张\n"
+            f"- 全集 {len(universe)} 张（剔除异画 {len(alts)}、衍生物 {len(tokens)} 后 {len(universe) - len(alts) - len(tokens)} 张）\n"
+            f"- 卡池 {st['pool']} 张（剔除异画卡和衍生物后 {st['pool'] - st['pool_alts'] - st['pool_tokens']} 张，"
+            f"异画卡 {st['pool_alts']} 张，衍生物 {st['pool_tokens']} 张）\n"
             f"- 禁卡 {st['forbidden']}（环境内禁卡 {st['env_forbidden']}，"
             f"环境外自动禁 {st['ext_forbidden']}）\n"
             f"- 限制 {st['limit']}，准限 {st['semi']}\n"
@@ -208,6 +212,11 @@ def main() -> int:
                + ("……" if len(new_ids) > 20 else "") if new_ids else "")
             + "\n"
         )
+        ghost = sorted(set(sec.limits) - known)
+        if ghost:
+            reports.append(
+                f"- 表内有 {len(ghost)} 个卡号不在当前卡库（上游已删卡，按旧表保留），"
+                f"示例 {ghost[:5]}\n")
         for cid in st["dropped"]:
             print(f"[提示] {title}: {cid} 已不在卡池，改为禁卡", file=sys.stderr)
 
