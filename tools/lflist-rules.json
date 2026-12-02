@@ -3,11 +3,16 @@
   "sections": [
     {
       "title": "2006.3.1",
-      "pools": ["../TTT-MIX/1_goat_base_TTT.cdb", "../TTT-MIX/2_408_only_TTT.cdb"]
+      "pools": [
+        "../TTT-MIX/1_goat_base_TTT.cdb",
+        "../TTT-MIX/2_408_only_TTT.cdb"
+      ]
     },
     {
       "title": "2005.4.1 TCG",
-      "pools": ["../TTT-MIX/1_goat_base_TTT.cdb"]
+      "pools": [
+        "../TTT-MIX/1_goat_base_TTT.cdb"
+      ]
     },
     {
       "title": "2007.9.1",
@@ -22,5 +27,15 @@
     "../TTT-MIX/4_AI_cards_TTT.cdb",
     "../TTT-MIX/5_Neweffect_TTT.cdb",
     "../TTT-MIX/6_SC_Newtext_TTT.cdb"
-  ]
+  ],
+  "sanity": {
+    "universe": [
+      10000,
+      30000
+    ],
+    "alts": [
+      400,
+      1200
+    ]
+  }
 }

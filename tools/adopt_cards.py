@@ -22,10 +22,8 @@ from pathlib import Path
 from lflist_common import TYPE_TOKEN, norm
 
 STATS = ("name", "type", "atk", "def", "level", "race", "attribute")
-PIC_SOURCES = (
-    "https://cdn.233.momobako.com/ygopro/pics/{id}.jpg",
-    "https://images.ygoprodeck.com/images/cards/{id}.jpg",
-)
+# 只有这个源有异画图；ygoprodeck 对异画要么 404，要么给普通卡图，不能用来兜底。
+PIC_SOURCES = ("https://cdn.233.momobako.com/ygopro/pics/{id}.jpg",)
 
 
 def identity(row) -> tuple:
@@ -88,7 +86,7 @@ def insert_card(target: Path, base_row: sqlite3.Row, card_row: sqlite3.Row) -> N
         tcols = [r[1] for r in con.execute("PRAGMA table_info(texts)")]
         con.execute(
             f"INSERT OR REPLACE INTO datas ({','.join(dcols)}) VALUES ({','.join('?' * len(dcols))})",
-            [card_row[c] for c in dcols],
+            [card_row[c] if c in card_row.keys() else None for c in dcols],
         )
         base = con.execute(f"SELECT {','.join(tcols)} FROM texts WHERE id=?", (base_row["id"],)).fetchone()
         if base is None:
