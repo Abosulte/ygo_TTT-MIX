@@ -61,7 +61,7 @@ Ypk文件放入游戏的**expansions文件夹**内（如无，可先新建文件
 
 ## **游戏王408环境全国②群群友**
 
-新手（https://github.com/Abosulte）——拉取请求修改部分卡片错漏。
+新手（https://github.com/Abosulte ）——拉取请求修改部分卡片错漏。
 
 # **更新历史（含上传github前的部分）**
 
