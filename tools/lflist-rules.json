@@ -1,0 +1,21 @@
+{
+  "_说明": "禁限表分段 → 环境卡池映射。pools 里的路径相对本文件所在目录。加新环境时在这里加一段，标题必须与 lflist.conf 里的 !标题 完全一致。",
+  "sections": [
+    {
+      "title": "2006.3.1",
+      "pools": ["../TTT-MIX/1_goat_base_TTT.cdb", "../TTT-MIX/2_408_only_TTT.cdb"]
+    },
+    {
+      "title": "2005.4.1 TCG",
+      "pools": ["../TTT-MIX/1_goat_base_TTT.cdb"]
+    },
+    {
+      "title": "2007.9.1",
+      "pools": [
+        "../TTT-MIX/1_goat_base_TTT.cdb",
+        "../TTT-MIX/2_408_only_TTT.cdb",
+        "../TTT-MIX/3_506_only_TTT.cdb"
+      ]
+    }
+  ]
+}

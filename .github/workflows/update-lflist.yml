@@ -1,0 +1,182 @@
+name: 自动更新禁限卡表
+
+# 触发方式：定时轻量探测上游 cards.cdb 的提交号，与缓存比对；变了才真正跑。
+# 跑完有改动就开 PR，没改动什么都不做（不建分支、不发通知）。
+# 上游没有 webhook 可订阅，所以这里只能轮询——但探测只花一次 API 调用。
+
+on:
+  schedule:
+    - cron: "23 */6 * * *" # 每 6 小时探测一次
+  workflow_dispatch:
+    inputs:
+      max_new:
+        description: "单次允许新增的禁卡上限（超过即中止）"
+        default: "500"
+        required: false
+      adopt:
+        description: "自动收录异画"
+        type: boolean
+        default: true
+      dry_run:
+        description: "只生成和检查，不开 PR"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "TTT-MIX/*.cdb"
+      - "tools/build_lflist.py"
+      - "tools/adopt_cards.py"
+      - "tools/verify_lflist.py"
+      - "tools/lflist_common.py"
+      - "tools/lflist-rules.json"
+      - ".github/workflows/update-lflist.yml"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ttt-mix-lflist
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_REPO: mycard/ygopro-database
+  UPSTREAM_PATH: locales/zh-CN/cards.cdb
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.gate.outputs.changed }}
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - name: 查上游提交号
+        id: sha
+        run: |
+          set -euo pipefail
+          sha=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/$UPSTREAM_REPO/commits?path=$UPSTREAM_PATH&per_page=1" \
+            | python -c "import json,sys; print(json.load(sys.stdin)[0]['sha'])")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "上游 cards.cdb 最新提交：$sha"
+
+      - uses: actions/cache/restore@v6
+        id: cache
+        with:
+          path: .cards-sha
+          key: cards-cdb-${{ steps.sha.outputs.sha }}
+
+      - name: 判断是否变化
+        id: gate
+        run: |
+          if [ -f .cards-sha ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "上游未变化，跳过"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  update:
+    needs: check
+    if: needs.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: 下载上游卡库
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 --retry-delay 5 -o /tmp/cards.cdb \
+            "https://raw.githubusercontent.com/$UPSTREAM_REPO/master/$UPSTREAM_PATH"
+          python - <<'PY'
+          import sqlite3
+          n = sqlite3.connect("/tmp/cards.cdb").execute("select count(*) from datas").fetchone()[0]
+          print(f"上游卡库 {n} 张")
+          if n < 10000:
+              raise SystemExit("上游卡库张数异常，中止")
+          PY
+
+      - name: 备份基线
+        run: cp TTT-MIX/lflist.conf /tmp/lflist.baseline.conf
+
+      - name: 收录异画
+        if: inputs.adopt != false && inputs.dry_run != true
+        run: |
+          python tools/adopt_cards.py \
+            --cards /tmp/cards.cdb \
+            --rules tools/lflist-rules.json \
+            --pics TTT-MIX/pics \
+            --lflist TTT-MIX/lflist.conf \
+            --deny tools/adopt-deny.txt \
+            --report /tmp/adopt.md
+
+      - name: 重建禁限表
+        run: |
+          python tools/build_lflist.py \
+            --cards /tmp/cards.cdb \
+            --extra TTT-MIX/*.cdb \
+            --rules tools/lflist-rules.json \
+            --lflist /tmp/lflist.baseline.conf \
+            --out TTT-MIX/lflist.conf \
+            --report /tmp/report.md
+
+      - name: 守门检查
+        run: |
+          python tools/verify_lflist.py \
+            --cards /tmp/cards.cdb \
+            --extra TTT-MIX/*.cdb \
+            --rules tools/lflist-rules.json \
+            --lflist TTT-MIX/lflist.conf \
+            --baseline /tmp/lflist.baseline.conf \
+            --max-new "${{ inputs.max_new || '500' }}"
+
+      - name: 汇总报告
+        run: |
+          {
+            echo "## 异画收录"
+            echo
+            cat /tmp/adopt.md 2>/dev/null || echo "（跳过）"
+            echo
+            echo "## 禁限表重建"
+            echo
+            cat /tmp/report.md
+            echo
+            echo "## 改动文件"
+            echo '```'
+            git status --porcelain
+            echo '```'
+          } > /tmp/pr-body.md
+          cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 开 PR
+        if: inputs.dry_run != true
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: bot/lflist
+          delete-branch: true
+          add-paths: |
+            TTT-MIX/lflist.conf
+            TTT-MIX/*.cdb
+            TTT-MIX/pics
+          commit-message: |
+            自动更新禁限表（${{ github.run_id }}）
+
+            上游 cards.cdb ${{ needs.check.outputs.sha }}
+          title: 自动更新禁限表
+          body-path: /tmp/pr-body.md
+
+      - name: 记录已处理的上游版本
+        if: success() && needs.check.outputs.changed == 'true'
+        run: echo "${{ needs.check.outputs.sha }}" > .cards-sha
+
+      - uses: actions/cache/save@v6
+        if: success() && needs.check.outputs.changed == 'true'
+        with:
+          path: .cards-sha
+          key: cards-cdb-${{ needs.check.outputs.sha }}
