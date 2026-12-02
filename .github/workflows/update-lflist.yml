@@ -155,6 +155,11 @@ jobs:
       - name: 记录同步状态
         run: |
           set -euo pipefail
+          # 上游经常只改文本，重建结果没变；这时不写状态，避免生成一个只改 sha 的 PR。
+          if [ -z "$(git status --porcelain -- TTT-MIX)" ] && [ -f tools/lflist-state.json ]; then
+            echo "禁表与卡池无变化，状态文件保持原样"
+            exit 0
+          fi
           python - <<'PY'
           import datetime, hashlib, json, pathlib, sys
           p = pathlib.Path("tools/lflist-state.json")
