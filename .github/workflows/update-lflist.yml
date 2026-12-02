@@ -160,14 +160,20 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import datetime, hashlib, json, pathlib
+          import datetime, hashlib, json, pathlib, sys
           p = pathlib.Path("tools/lflist-state.json")
           state = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+          sha = "${{ needs.check.outputs.sha }}"
+          digest = hashlib.sha256(pathlib.Path("TTT-MIX/lflist.conf").read_bytes()).hexdigest()
+          # 没变就别写：generated_at 每次都不同，写进去会让合并之后再冒出一个
+          # 只改时间戳的 PR，合并 → 触发 → 再合并，无限循环。
+          if state.get("cards_sha") == sha and state.get("lflist_sha256") == digest:
+              print("同步状态未变化，保持原样")
+              sys.exit(0)
           state.update({
               "upstream": "mycard/ygopro-database",
-              "cards_sha": "${{ needs.check.outputs.sha }}",
-              "lflist_sha256": hashlib.sha256(
-                  pathlib.Path("TTT-MIX/lflist.conf").read_bytes()).hexdigest(),
+              "cards_sha": sha,
+              "lflist_sha256": digest,
               "generated_at": datetime.datetime.now(datetime.timezone.utc)
                   .strftime("%Y-%m-%dT%H:%M:%SZ"),
           })
