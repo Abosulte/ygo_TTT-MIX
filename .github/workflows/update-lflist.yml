@@ -12,7 +12,7 @@ on:
     inputs:
       max_new:
         description: "单次允许新增的禁卡上限（超过即中止）"
-        default: "500"
+        default: "20000"
         required: false
       adopt:
         description: "自动收录异画"
@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main]
+    branches: [main, test/lflist-empty-alts]
     paths:
       - "TTT-MIX/*.cdb"
       - "TTT-MIX/lflist.conf"
@@ -130,6 +130,7 @@ jobs:
             --rules tools/lflist-rules.json \
             --pics TTT-MIX/pics \
             --deny tools/adopt-deny.txt \
+            --max-adopt 2000 \
             --report /tmp/adopt.md "${args[@]}"
 
       - name: 重建禁限表
@@ -148,7 +149,7 @@ jobs:
             --rules tools/lflist-rules.json \
             --lflist TTT-MIX/lflist.conf \
             --baseline /tmp/lflist.baseline.conf \
-            --max-new "${{ inputs.max_new || '500' }}"
+            --max-new "${{ inputs.max_new || '20000' }}"
 
       - name: 记录同步状态
         run: |
@@ -204,6 +205,7 @@ jobs:
         if: inputs.dry_run != true
         uses: peter-evans/create-pull-request@v8
         with:
+          base: ${{ github.ref_name }}
           branch: bot/lflist
           delete-branch: true
           add-paths: |
