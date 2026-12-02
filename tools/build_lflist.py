@@ -12,27 +12,12 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sqlite3
 import sys
 from pathlib import Path
 
-from lflist_common import open_cdb, read_alts
+from lflist_common import check_counts, open_cdb, read_alts
 
 ENTRY_RE = re.compile(r"^\s*(\d{1,9})\s+([0-3])(?:\s*--\s*(.*?))?\s*$")
-
-# 数量合理性区间：上游卡库/异画判定一旦异常（字段改名、texts 缺失），
-# 差集会跟着失真，必须在写文件之前拦住。
-MIN_UNIVERSE, MAX_UNIVERSE = 10000, 30000
-MIN_ALTS, MAX_ALTS = 400, 1200
-
-
-def check_counts(n_universe: int, n_alts: int) -> None:
-    if not MIN_UNIVERSE <= n_universe <= MAX_UNIVERSE:
-        sys.exit(f"[错误] 全集 {n_universe} 张，超出合理区间 "
-                 f"{MIN_UNIVERSE}~{MAX_UNIVERSE}，检查 cards.cdb 是否完整")
-    if not MIN_ALTS <= n_alts <= MAX_ALTS:
-        sys.exit(f"[错误] 识别到异画 {n_alts} 张，超出合理区间 "
-                 f"{MIN_ALTS}~{MAX_ALTS}，检查 alias/文本比对是否失效")
 
 
 def read_ids(paths) -> set[int]:
@@ -136,9 +121,7 @@ def build_section(sec: Section, pool: set[int], universe: set[int], names: dict[
 
     out = [sec.markers["forbidden"]]
     for cid in sorted(forbidden):
-        # 环境外自动禁卡不补卡名：名字来自 cards.cdb，写进去会让「从完整表重建」
-        # 和「从只剩池内卡的表重建」产出不同的文件（差几千行），
-        # 输出应该只取决于数据、不取决于旧表里有没有这一行。卡名在报告里逐张列出。
+        # 环境外禁卡只写卡号：卡名来自 cards.cdb，写进去会让输出依赖旧表里有没有这一行。
         out.append(fmt(cid, 0, forbidden[cid]))
     out.append(sec.markers["limit"])
     for cid in sorted(limited):
@@ -150,6 +133,7 @@ def build_section(sec: Section, pool: set[int], universe: set[int], names: dict[
     env_forbidden = sum(1 for c in forbidden if c in pool)
     sec.stats = {
         "pool": len(pool),
+        "pool_alts": len(pool & alts),
         "forbidden": len(forbidden),
         "env_forbidden": env_forbidden,
         "ext_forbidden": len(forbidden) - env_forbidden,
@@ -207,7 +191,8 @@ def main() -> int:
 
         reports.append(
             f"### {title}\n"
-            f"- 卡池 {st['pool']} 张，全集 {len(universe)} 张\n"
+            f"- 卡池 {st['pool']} 张（其中异画 {st['pool_alts']} 张，已按 alias 处理、不写行；"
+            f"全集异画共 {len(alts)} 张），全集 {len(universe)} 张\n"
             f"- 禁卡 {st['forbidden']}（环境内禁卡 {st['env_forbidden']}，"
             f"环境外自动禁 {st['ext_forbidden']}）\n"
             f"- 限制 {st['limit']}，准限 {st['semi']}\n"

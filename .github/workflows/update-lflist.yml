@@ -1,10 +1,8 @@
 name: 自动更新禁限卡表
 
-# 触发：定时探测 / 手动 / main 上卡池或脚本有改动
-# 门控：tools/lflist-state.json 记录"上次同步到的上游 cards.cdb 提交"。
-#   它随 PR 一起提交，所以「没合并」就等于「没同步」——下一轮自动重试。
-#   这比把状态放 Actions 缓存可靠：PR 被关掉、跑了一次 dry_run、缓存过期，
-#   都不会让某个上游版本被永久跳过。
+# 触发：定时 / 手动 / main 上卡池或脚本有改动
+# 门控：tools/lflist-state.json 记录已同步的上游 cards.cdb 提交，随 PR 提交；
+#       没合并就是没同步，下一轮自动重试。
 # 输出：有 diff 才开 PR（分支 bot/lflist），没 diff 什么都不做。
 
 on:
@@ -106,8 +104,7 @@ jobs:
       - name: 下载上游卡库
         run: |
           set -euo pipefail
-          # 用探测到的那个提交，别用 master HEAD：否则写进状态文件的 sha
-          # 会和实际下载到的内容错开一版。
+          # 固定到探测到的提交，否则记录的 sha 与实际内容可能错开一版。
           curl -fsSL --retry 4 --retry-delay 5 -o /tmp/cards.cdb \
             "https://raw.githubusercontent.com/$UPSTREAM_REPO/${{ needs.check.outputs.sha }}/$UPSTREAM_PATH"
           python - <<'PY'
@@ -122,7 +119,7 @@ jobs:
         run: cp TTT-MIX/lflist.conf /tmp/lflist.baseline.conf
 
       - name: 收录异画
-        # 非 dispatch 事件下 inputs.* 一律是 null，不能用 inputs.adopt != false
+        # 非 dispatch 时 inputs 为 null，不能与 false 比较
         if: github.event_name != 'workflow_dispatch' || inputs.adopt
         run: |
           set -euo pipefail
@@ -132,7 +129,6 @@ jobs:
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --pics TTT-MIX/pics \
-            --lflist TTT-MIX/lflist.conf \
             --deny tools/adopt-deny.txt \
             --report /tmp/adopt.md "${args[@]}"
 
@@ -165,8 +161,7 @@ jobs:
           state = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
           sha = "${{ needs.check.outputs.sha }}"
           digest = hashlib.sha256(pathlib.Path("TTT-MIX/lflist.conf").read_bytes()).hexdigest()
-          # 没变就别写：generated_at 每次都不同，写进去会让合并之后再冒出一个
-          # 只改时间戳的 PR，合并 → 触发 → 再合并，无限循环。
+          # 没变就不写：generated_at 每次不同，否则合并后会再冒出一个只改时间戳的 PR。
           if state.get("cards_sha") == sha and state.get("lflist_sha256") == digest:
               print("同步状态未变化，保持原样")
               sys.exit(0)

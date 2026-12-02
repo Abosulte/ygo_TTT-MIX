@@ -14,23 +14,18 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sqlite3
 import sys
 import urllib.request
 from pathlib import Path
 
-TYPE_TOKEN = 0x4000
+from lflist_common import TYPE_TOKEN, norm
+
 STATS = ("name", "type", "atk", "def", "level", "race", "attribute")
-MARKER_RE = re.compile(r"\s*★[^\n]*环境\s*$")
 PIC_SOURCES = (
     "https://cdn.233.momobako.com/ygopro/pics/{id}.jpg",
     "https://images.ygoprodeck.com/images/cards/{id}.jpg",
 )
-
-
-def norm(text: str | None) -> str:
-    return MARKER_RE.sub("", (text or "").replace("\r\n", "\n").replace("\r", "\n")).strip()
 
 
 def identity(row) -> tuple:
@@ -81,32 +76,8 @@ def fetch_pic(cid: int, dest: Path) -> str:
         if len(data) > 3000 and data[:3] == b"\xff\xd8\xff":
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
-            return "下载"
+            return "已下载"
     return "缺失"
-
-
-def drop_lflist_entries(path: Path, ids: set[int]) -> list[int]:
-    """从禁表里删掉这些卡号的行，按字节处理：保留原有换行符与"末尾有没有换行"。"""
-    data = path.read_bytes()
-    trailing = data.endswith(b"\n")
-    parts = data.split(b"\n")
-    if trailing:
-        parts = parts[:-1]
-    kept: list[bytes] = []
-    dropped: list[int] = []
-    for raw in parts:
-        s = raw.decode("utf-8", "replace").strip()
-        m = re.match(r"^(\d{1,9})\s+[0-3]", s)
-        if m and int(m.group(1)) in ids:
-            dropped.append(int(m.group(1)))
-            continue
-        kept.append(raw)
-    if dropped:
-        out = b"\n".join(kept)
-        if trailing:
-            out += b"\n"
-        path.write_bytes(out)
-    return dropped
 
 
 def insert_card(target: Path, base_row: sqlite3.Row, card_row: sqlite3.Row) -> None:
@@ -144,7 +115,6 @@ def main() -> int:
     ap.add_argument("--cards", required=True)
     ap.add_argument("--rules", required=True)
     ap.add_argument("--pics")
-    ap.add_argument("--lflist", help="收录后清掉这些卡在禁表里的 0 行")
     ap.add_argument("--no-fetch-pics", action="store_true")
     ap.add_argument("--deny", help="不收的卡号，每行一个")
     ap.add_argument("--max-adopt", type=int, default=80)
@@ -179,6 +149,7 @@ def main() -> int:
     ambiguous: list[dict] = []
     alias_only: list[dict] = []
     tokens = 0
+    denied = 0
 
     for cid, row in sorted(cards.items()):
         if cid in pool_ids:
@@ -187,6 +158,7 @@ def main() -> int:
             tokens += 1
             continue
         if cid in deny:
+            denied += 1
             continue
         base = int(row["alias"] or 0)
         if base not in pool_ids:
@@ -224,13 +196,6 @@ def main() -> int:
             insert_card(target, pool_rows[base], row)
             done += 1
         print(f"[收录] {cid} {row['name']} → {target.name}（本体 {base}，卡图 {pic}）")
-
-    released: list[int] = []
-    if args.lflist and not args.dry_run and writable:
-        released = drop_lflist_entries(Path(args.lflist), {it["id"] for it in writable})
-        if released:
-            print(f"[清理] 从禁表移除 {len(released)} 条异画自身的死条目")
-
     lines = [
         "# 异画收录报告",
         "",
@@ -238,12 +203,19 @@ def main() -> int:
         (f"- 自动收录 {len(adopt)} 张（**超过单次上限 {args.max_adopt}，本次全部跳过**）"
          if over_limit else
          f"- 自动收录 {len(adopt)} 张（{'试运行' if args.dry_run else f'写入 {done} 张'}）"),
-        f"- 清理禁表死条目 {len(released)} 条",
-        f"- 存疑：数据全同但文本不同 {len(ambiguous)} 张",
-        f"- 存疑：alias 指向池内但数据不同 {len(alias_only)} 张",
+        f"- 存疑未收录 {len(ambiguous) + len(alias_only)} 张"
+        f"（文本不同 {len(ambiguous)}，数据不同 {len(alias_only)}）→ 重建后三段禁用",
+        f"- 按 adopt-deny 跳过 {denied} 张",
         f"- 衍生物跳过 {tokens} 张",
         "",
     ]
+    if ambiguous or alias_only:
+        lines += [
+            "> **存疑的卡不会写进卡池。** 它们不在任何环境里，重建禁表时会被当成"
+            "「环境外卡」写成 `0`，三个分段全部禁用（下表「重建后」一列）。"
+            "要放行必须人工把它收进对应卡池 cdb。",
+            "",
+        ]
     if over_limit:
         lines += [
             "> 待收录数量超过单次上限，为避免一次改动过大，本次没有写入卡池。"
@@ -251,7 +223,8 @@ def main() -> int:
             "",
         ]
     if adopt:
-        lines += ["## 本次收录", "", "| 卡号 | 卡名 | 本体 | 目标库 | 卡图 |", "|---|---|---|---|---|"]
+        lines += ["## 本次收录", "",
+                  "| 卡号 | 卡名 | 本体 | 目标库 | 卡图状态 |", "|---|---|---|---|---|"]
         for item in adopt:
             lines.append(f"| {item['id']} | {item['row']['name']} | {item['base']} | "
                          f"{item['target'].name} | {item.get('pic', '')} |")
@@ -260,25 +233,26 @@ def main() -> int:
         lines += [
             "## 存疑：数据全同但文本不同",
             "",
-            "> 可能是官方改订文本。不要自动收进卡池，否则会把新效果带进老环境。",
+            "> 可能是官方改订文本，收进卡池会把新效果带进老环境。",
             "",
-            "| 卡号 | 卡名 | 池内本体 |",
-            "|---|---|---|",
+            "| 卡号 | 卡名 | 池内本体 | 重建后 |",
+            "|---|---|---|---|",
         ]
         for a in ambiguous:
-            lines.append(f"| {a['id']} | {a['name']} | {a['base']} |")
+            lines.append(f"| {a['id']} | {a['name']} | {a['base']} | 0（三段禁用） |")
         lines.append("")
     if alias_only:
         lines += [
             "## 存疑：alias 指向池内但数据不同",
             "",
-            "> 「规则上当作」某张卡使用的另一张卡，不是异画。是否该进当前环境要人判断，脚本不收。",
+            "> 「规则上当作」某张卡使用的另一张卡，不是异画，进不进环境要人判断。",
             "",
-            "| 卡号 | 卡名 | alias 指向 | 差异字段 |",
-            "|---|---|---|---|",
+            "| 卡号 | 卡名 | alias 指向 | 差异字段 | 重建后 |",
+            "|---|---|---|---|---|",
         ]
         for a in alias_only:
-            lines.append(f"| {a['id']} | {a['name']} | {a['base']} {a['base_name']} | {a['diff']} |")
+            lines.append(f"| {a['id']} | {a['name']} | {a['base']} {a['base_name']} | "
+                         f"{a['diff']} | 0（三段禁用） |")
         lines.append("")
     if pic_missing:
         lines += ["## 卡图待补", ""] + pic_missing + [""]
