@@ -2,10 +2,10 @@
 # -*- coding: utf-8 -*-
 """按环境卡池重建 TTT-MIX 的合并禁限表 lflist.conf。
 
-禁卡(0) = (全集 - 卡池 - 异画) ∪ 环境内禁卡
+禁卡(0) = (全集 - 卡池 - 异画 - 衍生物) ∪ 环境内禁卡
 限制(1)/准限(2) = 环境内的人工设定，原样保留；卡被移出卡池则降级为禁
 无限制 = 环境内且未出现在表里（不写行）
-异画不写任何行：客户端按 alias 查表，写它自己的卡号只会误伤（见 lflist_common）
+异画/衍生物不写任何行：前者客户端按 alias 查表、写自己只会误伤，后者进不了卡组
 """
 from __future__ import annotations
 
@@ -170,18 +170,19 @@ def main() -> int:
 
     header, old_sections = parse_lflist(Path(args.lflist))
 
-    universe = read_ids([args.cards, *sorted(declared)])
-    if not universe:
+    known = read_ids([args.cards, *sorted(declared)])
+    if not known:
         sys.exit("[错误] 全集卡库为空，检查 --cards 路径")
-    if not args.no_keep_existing and old_sections:
-        universe |= set().union(*[set(s.limits) for s in old_sections])
+    # 旧表卡号也计入全集：上游一时缺卡时不会把它放出来。
+    universe = set(known)
+    if not args.no_keep_existing:
+        universe |= set().union(*[set(s.limits) for s in old_sections]) if old_sections else set()
 
     names = read_names(Path(args.cards))
     alts = read_alts(Path(args.cards))
     tokens = read_tokens(Path(args.cards))
     check_counts(len(universe), len(alts), rules.get("sanity"))
     old_by_title = {s.title: s for s in old_sections}
-    known = read_ids([args.cards, *sorted(declared)])
 
     lines: list[str] = list(header)
     reports: list[str] = []

@@ -3,8 +3,8 @@
 """禁限表生成后的守门检查，任一不过即退出码 1。
 
 1. 分段标题与顺序不变
-2. 「全集 - 卡池」的每张卡都被写成 0（防漏禁），异画除外——它们不写行
-3. 环境内卡的限制状态只允许 0 → 不写（且只对异画开口子），其余变化一律判错
+2. 「全集 - 卡池 - 异画 - 衍生物」的每张卡都写成 0（防漏禁）
+3. 环境内卡的限制状态只允许 0 → 不写（只对异画/衍生物开口子），其余变化一律判错
 4. 单次新增禁卡不超过阈值
 5. 表里不许出现异画或衍生物卡号（前者只会误伤，后者根本不能进卡组）
 """
@@ -98,25 +98,21 @@ def main() -> int:
         if leftover:
             errors.append(f"{title}: 出现了 {len(leftover)} 个异画/衍生物卡号，示例 {leftover[:5]}")
 
-        old = baseline.get(title)
-        if old:
-            changed = [
-                (cid, old.get(cid, 3), sec.get(cid, 3))
-                for cid in pool
-                if old.get(cid, 3) != sec.get(cid, 3)
-                # 只有异画的死条目可以被清掉：异画的可用性由本体决定，
-                # 普通卡的环境内禁卡被放行一定是 bug。
-                and not (old.get(cid, 3) == 0 and sec.get(cid, 3) == 3 and (cid in alts or cid in tokens))
-            ]
-            if changed:
-                errors.append(f"{title}: 环境内卡的限制状态被改动，示例 {changed[:5]}")
+        old = baseline.get(title, {})
+        changed = [
+            (cid, old.get(cid, 3), sec.get(cid, 3))
+            for cid in pool
+            if old.get(cid, 3) != sec.get(cid, 3)
+            # 异画/衍生物的死条目本来就不该在表里，清掉不算改动
+            and not (old.get(cid, 3) == 0 and sec.get(cid, 3) == 3
+                     and (cid in alts or cid in tokens))
+        ]
+        if changed:
+            errors.append(f"{title}: 环境内卡的限制状态被改动，示例 {changed[:5]}")
 
-            sem = [cid for cid in (set(old) | set(sec))
-                   if old.get(cid, 3) != sec.get(cid, 3) and cid not in alts and cid not in tokens]
-        else:
-            sem = []
-
-        new = [i for i in (universe - pool - alts - tokens) if i not in baseline.get(title, {})]
+        sem = [cid for cid in (set(old) | set(sec))
+               if old.get(cid, 3) != sec.get(cid, 3) and cid not in alts and cid not in tokens]
+        new = [i for i in (universe - pool - alts - tokens) if i not in old]
         if len(new) > args.max_new:
             errors.append(f"{title}: 新增禁卡 {len(new)} 张，超过阈值 {args.max_new}")
         print(f"[检查] {title}: 卡池 {len(pool)}，表内 {len(sec)}，"

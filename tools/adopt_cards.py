@@ -62,8 +62,12 @@ def load_pool(paths: list[Path]) -> tuple[dict[int, Path], dict[int, sqlite3.Row
     return owner, rows
 
 
+def has_pic(dest: Path) -> bool:
+    return dest.exists() and dest.stat().st_size > 3000
+
+
 def fetch_pic(cid: int, dest: Path) -> str:
-    if dest.exists() and dest.stat().st_size > 3000:
+    if has_pic(dest):
         return "已有"
     for tpl in PIC_SOURCES:
         try:
@@ -79,9 +83,8 @@ def fetch_pic(cid: int, dest: Path) -> str:
 
 
 def insert_card(target: Path, base_row: sqlite3.Row, card_row: sqlite3.Row) -> None:
-    con = sqlite3.connect(str(target))
+    con = connect(target)
     try:
-        con.row_factory = sqlite3.Row
         dcols = [r[1] for r in con.execute("PRAGMA table_info(datas)")]
         tcols = [r[1] for r in con.execute("PRAGMA table_info(texts)")]
         con.execute(
@@ -174,7 +177,7 @@ def main() -> int:
     over_limit = len(adopt) > args.max_adopt
     if over_limit:
         print(f"[跳过] 待收录 {len(adopt)} 张，超过单次上限 {args.max_adopt}；"
-              f"本次不写卡池、不清禁表，禁表照常重建", file=sys.stderr)
+              f"本次不写卡池，禁表照常重建", file=sys.stderr)
     writable = [] if over_limit else adopt
 
     pic_missing: list[str] = []
@@ -183,10 +186,11 @@ def main() -> int:
         cid, base, target, row = item["id"], item["base"], item["target"], item["row"]
         pic = ""
         if args.pics:
+            dest = Path(args.pics) / f"{cid}.jpg"
             if args.dry_run:
-                pic = "已有" if (Path(args.pics) / f"{cid}.jpg").exists() else "待下载"
+                pic = "已有" if has_pic(dest) else "待下载"
             else:
-                pic = "已有" if args.no_fetch_pics else fetch_pic(cid, Path(args.pics) / f"{cid}.jpg")
+                pic = "已有" if args.no_fetch_pics else fetch_pic(cid, dest)
             if pic == "缺失":
                 pic_missing.append(f"- {cid} {row['name']}：卡图下载失败")
         item["pic"] = pic
