@@ -50,6 +50,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          # 对比上一个 release 需要完整历史和 tag，否则拿不到直推提交
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/setup-python@v7
         with:
@@ -125,7 +129,7 @@ jobs:
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
           if [ "$DRAFT" = "true" ]; then flags+=(--draft); fi
 
-          notes=$(cat <<'EOF'
+          install=$(cat <<'EOF'
           ## 安装
 
           把 `TTT-MIX.ypk` 放到游戏的 `expansions` 文件夹；安卓可用 YGOMobile 作为打开方式导入一次自动载入。
@@ -137,7 +141,48 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG 已存在，校验通过后仅更新附件"
             gh release upload "$TAG" dist/TTT-MIX.ypk dist/TTT-MIX.ypk.sha256 --clobber
-          else
-            gh release create "$TAG" dist/TTT-MIX.ypk dist/TTT-MIX.ypk.sha256 \
-              --target "$GITHUB_SHA" --generate-notes --notes "$notes" "${flags[@]}"
+            exit 0
           fi
+
+          # 让 GitHub 生成 PR 列表 / New Contributors / Full Changelog
+          prev=$(gh release list --limit 1 --exclude-drafts --json tagName -q '.[0].tagName' 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            git fetch --tags --force origin "refs/tags/$prev:refs/tags/$prev" >/dev/null 2>&1 || true
+            auto=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f previous_tag_name="$prev" -q .body)
+            range="$prev..HEAD"
+          else
+            auto=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -q .body)
+            range="HEAD"
+          fi
+
+          # 收集没有关联 PR 的直接提交
+          direct=""
+          while read -r sha; do
+            [ -z "$sha" ] && continue
+            pr_count=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" -q 'length' 2>/dev/null || echo 0)
+            if [ "$pr_count" = "0" ]; then
+              direct="${direct}- $(git log -1 --pretty=%s "$sha") (\`$(git rev-parse --short "$sha")\`)"$'\n'
+            fi
+          done < <(git log --pretty=%H "$range")
+
+          auto=$(AUTO="$auto" DIRECT="$direct" python - <<'PY'
+          import os
+          auto = os.environ.get("AUTO", "").strip()
+          direct = os.environ.get("DIRECT", "").strip()
+          if not direct:
+              print(auto)
+              raise SystemExit
+          block = "## 其他改动\n" + direct
+          marker = "**Full Changelog**"
+          if marker in auto:
+              print(auto.replace(marker, block + "\n\n" + marker, 1))
+          else:
+              print((auto + "\n\n" + block).strip())
+          PY
+          )
+
+          notes="$install"$'\n\n'"$auto"
+          gh release create "$TAG" dist/TTT-MIX.ypk dist/TTT-MIX.ypk.sha256 \
+            --target "$GITHUB_SHA" --notes "$notes" "${flags[@]}"
