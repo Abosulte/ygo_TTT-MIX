@@ -1,8 +1,11 @@
 name: 自动更新禁限卡表
 
-# 触发方式：定时轻量探测上游 cards.cdb 的提交号，与缓存比对；变了才真正跑。
-# 跑完有改动就开 PR，没改动什么都不做（不建分支、不发通知）。
-# 上游没有 webhook 可订阅，所以这里只能轮询——但探测只花一次 API 调用。
+# 触发：定时探测 / 手动 / main 上卡池或脚本有改动
+# 门控：tools/lflist-state.json 记录"上次同步到的上游 cards.cdb 提交"。
+#   它随 PR 一起提交，所以「没合并」就等于「没同步」——下一轮自动重试。
+#   这比把状态放 Actions 缓存可靠：PR 被关掉、跑了一次 dry_run、缓存过期，
+#   都不会让某个上游版本被永久跳过。
+# 输出：有 diff 才开 PR（分支 bot/lflist），没 diff 什么都不做。
 
 on:
   schedule:
@@ -25,20 +28,22 @@ on:
     branches: [main]
     paths:
       - "TTT-MIX/*.cdb"
+      - "TTT-MIX/lflist.conf"
       - "tools/build_lflist.py"
       - "tools/adopt_cards.py"
       - "tools/verify_lflist.py"
       - "tools/lflist_common.py"
       - "tools/lflist-rules.json"
+      - "tools/lflist-state.json"
       - ".github/workflows/update-lflist.yml"
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: ttt-mix-lflist
-  cancel-in-progress: true
+  # 不要取消正在开 PR 的那次运行，否则可能留下半成品分支
+  cancel-in-progress: false
 
 env:
   UPSTREAM_REPO: mycard/ygopro-database
@@ -51,30 +56,36 @@ jobs:
       changed: ${{ steps.gate.outputs.changed }}
       sha: ${{ steps.sha.outputs.sha }}
     steps:
+      - uses: actions/checkout@v7
+
       - name: 查上游提交号
         id: sha
         run: |
           set -euo pipefail
-          sha=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+          sha=$(curl -fsSL --retry 3 --retry-delay 5 \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             "https://api.github.com/repos/$UPSTREAM_REPO/commits?path=$UPSTREAM_PATH&per_page=1" \
-            | python -c "import json,sys; print(json.load(sys.stdin)[0]['sha'])")
+            | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['sha'])")
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "上游 cards.cdb 最新提交：$sha"
 
-      - uses: actions/cache/restore@v6
-        id: cache
-        with:
-          path: .cards-sha
-          key: cards-cdb-${{ steps.sha.outputs.sha }}
-
-      - name: 判断是否变化
+      - name: 判断是否已同步
         id: gate
         run: |
-          if [ -f .cards-sha ]; then
+          set -euo pipefail
+          state="tools/lflist-state.json"
+          synced=""
+          if [ -f "$state" ]; then
+            synced=$(python3 -c \
+              "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('cards_sha',''))" \
+              "$state")
+          fi
+          if [ -n "$synced" ] && [ "$synced" = "${{ steps.sha.outputs.sha }}" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "上游未变化，跳过"
+            echo "已同步到 $synced，跳过"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "上游 ${{ steps.sha.outputs.sha }}，仓库记录 ${synced:-无}，需要重建"
           fi
 
   update:
@@ -82,6 +93,9 @@ jobs:
     if: needs.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v7
 
@@ -92,8 +106,10 @@ jobs:
       - name: 下载上游卡库
         run: |
           set -euo pipefail
+          # 用探测到的那个提交，别用 master HEAD：否则写进状态文件的 sha
+          # 会和实际下载到的内容错开一版。
           curl -fsSL --retry 4 --retry-delay 5 -o /tmp/cards.cdb \
-            "https://raw.githubusercontent.com/$UPSTREAM_REPO/master/$UPSTREAM_PATH"
+            "https://raw.githubusercontent.com/$UPSTREAM_REPO/${{ needs.check.outputs.sha }}/$UPSTREAM_PATH"
           python - <<'PY'
           import sqlite3
           n = sqlite3.connect("/tmp/cards.cdb").execute("select count(*) from datas").fetchone()[0]
@@ -106,15 +122,19 @@ jobs:
         run: cp TTT-MIX/lflist.conf /tmp/lflist.baseline.conf
 
       - name: 收录异画
-        if: inputs.adopt != false && inputs.dry_run != true
+        # 非 dispatch 事件下 inputs.* 一律是 null，不能用 inputs.adopt != false
+        if: github.event_name != 'workflow_dispatch' || inputs.adopt
         run: |
+          set -euo pipefail
+          args=()
+          if [ "${{ inputs.dry_run }}" = "true" ]; then args+=(--dry-run); fi
           python tools/adopt_cards.py \
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --pics TTT-MIX/pics \
             --lflist TTT-MIX/lflist.conf \
             --deny tools/adopt-deny.txt \
-            --report /tmp/adopt.md
+            --report /tmp/adopt.md "${args[@]}"
 
       - name: 重建禁限表
         run: |
@@ -136,12 +156,31 @@ jobs:
             --baseline /tmp/lflist.baseline.conf \
             --max-new "${{ inputs.max_new || '500' }}"
 
+      - name: 记录同步状态
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import datetime, hashlib, json, pathlib
+          p = pathlib.Path("tools/lflist-state.json")
+          state = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+          state.update({
+              "upstream": "mycard/ygopro-database",
+              "cards_sha": "${{ needs.check.outputs.sha }}",
+              "lflist_sha256": hashlib.sha256(
+                  pathlib.Path("TTT-MIX/lflist.conf").read_bytes()).hexdigest(),
+              "generated_at": datetime.datetime.now(datetime.timezone.utc)
+                  .strftime("%Y-%m-%dT%H:%M:%SZ"),
+          })
+          p.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(state, ensure_ascii=False, indent=2))
+          PY
+
       - name: 汇总报告
         run: |
           {
             echo "## 异画收录"
             echo
-            cat /tmp/adopt.md 2>/dev/null || echo "（跳过）"
+            cat /tmp/adopt.md 2>/dev/null || echo "（本次跳过）"
             echo
             echo "## 禁限表重建"
             echo
@@ -151,6 +190,9 @@ jobs:
             echo '```'
             git status --porcelain
             echo '```'
+            echo
+            echo "> 合并本 PR 会把 \`tools/lflist-state.json\` 的 \`cards_sha\` 一起写入，"
+            echo "> 之后的定时任务才会认为这个上游版本已同步。"
           } > /tmp/pr-body.md
           cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -164,19 +206,10 @@ jobs:
             TTT-MIX/lflist.conf
             TTT-MIX/*.cdb
             TTT-MIX/pics
+            tools/lflist-state.json
           commit-message: |
             自动更新禁限表（${{ github.run_id }}）
 
             上游 cards.cdb ${{ needs.check.outputs.sha }}
           title: 自动更新禁限表
           body-path: /tmp/pr-body.md
-
-      - name: 记录已处理的上游版本
-        if: success() && needs.check.outputs.changed == 'true'
-        run: echo "${{ needs.check.outputs.sha }}" > .cards-sha
-
-      - uses: actions/cache/save@v6
-        if: success() && needs.check.outputs.changed == 'true'
-        with:
-          path: .cards-sha
-          key: cards-cdb-${{ needs.check.outputs.sha }}

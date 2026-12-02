@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import sqlite3
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -82,6 +83,30 @@ def fetch_pic(cid: int, dest: Path) -> str:
             dest.write_bytes(data)
             return "下载"
     return "缺失"
+
+
+def drop_lflist_entries(path: Path, ids: set[int]) -> list[int]:
+    """从禁表里删掉这些卡号的行，按字节处理：保留原有换行符与"末尾有没有换行"。"""
+    data = path.read_bytes()
+    trailing = data.endswith(b"\n")
+    parts = data.split(b"\n")
+    if trailing:
+        parts = parts[:-1]
+    kept: list[bytes] = []
+    dropped: list[int] = []
+    for raw in parts:
+        s = raw.decode("utf-8", "replace").strip()
+        m = re.match(r"^(\d{1,9})\s+[0-3]", s)
+        if m and int(m.group(1)) in ids:
+            dropped.append(int(m.group(1)))
+            continue
+        kept.append(raw)
+    if dropped:
+        out = b"\n".join(kept)
+        if trailing:
+            out += b"\n"
+        path.write_bytes(out)
+    return dropped
 
 
 def insert_card(target: Path, base_row: sqlite3.Row, card_row: sqlite3.Row) -> None:
@@ -176,12 +201,15 @@ def main() -> int:
         else:
             ambiguous.append({"id": cid, "name": row["name"], "base": base})
 
-    if len(adopt) > args.max_adopt:
-        raise SystemExit(f"[中止] 待收录 {len(adopt)} 张超过上限 {args.max_adopt}")
+    over_limit = len(adopt) > args.max_adopt
+    if over_limit:
+        print(f"[跳过] 待收录 {len(adopt)} 张，超过单次上限 {args.max_adopt}；"
+              f"本次不写卡池、不清禁表，禁表照常重建", file=sys.stderr)
+    writable = [] if over_limit else adopt
 
     pic_missing: list[str] = []
     done = 0
-    for item in adopt:
+    for item in writable:
         cid, base, target, row = item["id"], item["base"], item["target"], item["row"]
         pic = ""
         if args.pics:
@@ -198,32 +226,30 @@ def main() -> int:
         print(f"[收录] {cid} {row['name']} → {target.name}（本体 {base}，卡图 {pic}）")
 
     released: list[int] = []
-    if args.lflist and not args.dry_run and adopt:
-        lp = Path(args.lflist)
-        ids = {it["id"] for it in adopt}
-        kept: list[str] = []
-        for line in lp.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if re.match(r"^\d{1,9}\s+[0-3]", s) and int(s.split()[0]) in ids:
-                released.append(int(s.split()[0]))
-                continue
-            kept.append(line)
+    if args.lflist and not args.dry_run and writable:
+        released = drop_lflist_entries(Path(args.lflist), {it["id"] for it in writable})
         if released:
-            with open(lp, "w", encoding="utf-8", newline="\n") as f:
-                f.write("\n".join(kept).rstrip() + "\n")
             print(f"[清理] 从禁表移除 {len(released)} 条异画自身的死条目")
 
     lines = [
         "# 异画收录报告",
         "",
         f"- 全集 {len(cards)} 张，卡池 {len(pool_ids)} 张",
-        f"- 自动收录 {len(adopt)} 张（{'试运行' if args.dry_run else f'写入 {done} 张'}）",
+        (f"- 自动收录 {len(adopt)} 张（**超过单次上限 {args.max_adopt}，本次全部跳过**）"
+         if over_limit else
+         f"- 自动收录 {len(adopt)} 张（{'试运行' if args.dry_run else f'写入 {done} 张'}）"),
         f"- 清理禁表死条目 {len(released)} 条",
         f"- 存疑：数据全同但文本不同 {len(ambiguous)} 张",
         f"- 存疑：alias 指向池内但数据不同 {len(alias_only)} 张",
         f"- 衍生物跳过 {tokens} 张",
         "",
     ]
+    if over_limit:
+        lines += [
+            "> 待收录数量超过单次上限，为避免一次改动过大，本次没有写入卡池。"
+            "禁表仍会照常重建；下一轮会再次尝试，也可以手动确认后调大 `--max-adopt`。",
+            "",
+        ]
     if adopt:
         lines += ["## 本次收录", "", "| 卡号 | 卡名 | 本体 | 目标库 | 卡图 |", "|---|---|---|---|---|"]
         for item in adopt:

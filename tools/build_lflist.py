@@ -20,6 +20,20 @@ from lflist_common import open_cdb, read_alts
 
 ENTRY_RE = re.compile(r"^\s*(\d{1,9})\s+([0-3])(?:\s*--\s*(.*?))?\s*$")
 
+# 数量合理性区间：上游卡库/异画判定一旦异常（字段改名、texts 缺失），
+# 差集会跟着失真，必须在写文件之前拦住。
+MIN_UNIVERSE, MAX_UNIVERSE = 10000, 30000
+MIN_ALTS, MAX_ALTS = 400, 1200
+
+
+def check_counts(n_universe: int, n_alts: int) -> None:
+    if not MIN_UNIVERSE <= n_universe <= MAX_UNIVERSE:
+        sys.exit(f"[错误] 全集 {n_universe} 张，超出合理区间 "
+                 f"{MIN_UNIVERSE}~{MAX_UNIVERSE}，检查 cards.cdb 是否完整")
+    if not MIN_ALTS <= n_alts <= MAX_ALTS:
+        sys.exit(f"[错误] 识别到异画 {n_alts} 张，超出合理区间 "
+                 f"{MIN_ALTS}~{MAX_ALTS}，检查 alias/文本比对是否失效")
+
 
 def read_ids(paths) -> set[int]:
     ids: set[int] = set()
@@ -122,8 +136,10 @@ def build_section(sec: Section, pool: set[int], universe: set[int], names: dict[
 
     out = [sec.markers["forbidden"]]
     for cid in sorted(forbidden):
-        name = forbidden[cid] or (names.get(cid, "") if cid not in sec.limits else "")
-        out.append(fmt(cid, 0, name))
+        # 环境外自动禁卡不补卡名：名字来自 cards.cdb，写进去会让「从完整表重建」
+        # 和「从只剩池内卡的表重建」产出不同的文件（差几千行），
+        # 输出应该只取决于数据、不取决于旧表里有没有这一行。卡名在报告里逐张列出。
+        out.append(fmt(cid, 0, forbidden[cid]))
     out.append(sec.markers["limit"])
     for cid in sorted(limited):
         out.append(fmt(cid, 1, sec.comments.get(cid) or names.get(cid, "")))
@@ -170,6 +186,7 @@ def main() -> int:
 
     names = read_names(Path(args.cards))
     alts = read_alts(Path(args.cards))
+    check_counts(len(universe), len(alts))
     old_by_title = {s.title: s for s in old_sections}
 
     lines: list[str] = list(header)
