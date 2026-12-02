@@ -1,0 +1,143 @@
+name: Package TTT-MIX ypk
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "TTT-MIX/**"
+      - "tools/pack_ypk.py"
+      - ".github/workflows/package-ypk.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "TTT-MIX/**"
+      - "tools/pack_ypk.py"
+      - ".github/workflows/package-ypk.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要创建的 release tag；留空只构建校验，不发版"
+        required: false
+        type: string
+      title:
+        description: "release 标题（留空则用 tag）"
+        required: false
+        type: string
+      prerelease:
+        description: "标记为预发布"
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: "创建为草稿（不立即公开）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ttt-mix-ypk-${{ github.ref }}
+  # push/PR 连续提交时取消旧 run；release/dispatch 不取消，避免打断发布
+  cancel-in-progress: ${{ github.event_name != 'release' && github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Pack ypk
+        run: python tools/pack_ypk.py --source TTT-MIX --out dist/TTT-MIX.ypk
+
+      - name: Generate checksum
+        run: cd dist && sha256sum TTT-MIX.ypk > TTT-MIX.ypk.sha256
+
+      - name: Upload artifact
+        # push 留档；dispatch 留空 tag 时作为「只构建校验」的产物；release 事件不需要
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
+        uses: actions/upload-artifact@v7
+        with:
+          name: TTT-MIX-ypk
+          path: dist/
+          if-no-files-found: error
+          # ypk 已压缩，不再做一次 gzip
+          compression-level: 0
+
+      - name: Verify tag commit
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        env:
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          REQUIRE_TAG: ${{ github.event_name == 'release' }}
+        run: |
+          set -euo pipefail
+          if git fetch --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null; then
+            remote_sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+            if [ "$remote_sha" != "$GITHUB_SHA" ]; then
+              echo "tag $TAG 指向 $remote_sha，但本次构建 commit 是 $GITHUB_SHA，拒绝发布"
+              exit 1
+            fi
+          elif [ "$REQUIRE_TAG" = 'true' ]; then
+            echo "远端找不到 tag: $TAG"
+            exit 1
+          fi
+
+      - name: Attach to published release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/TTT-MIX.ypk dist/TTT-MIX.ypk.sha256 --clobber
+
+      - name: Create release from manual dispatch
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          # 草稿 release 还没有 git tag，校验其 target_commitish
+          target=$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)
+          if [ -n "$target" ] && [ "$target" != "$GITHUB_SHA" ]; then
+            target_sha=$(git rev-parse --verify "$target^{commit}" 2>/dev/null || true)
+            if [ -z "$target_sha" ]; then
+              target_sha=$(git ls-remote origin "refs/heads/$target" "refs/tags/$target" | awk 'NR==1{print $1}')
+            fi
+            if [ "$target_sha" != "$GITHUB_SHA" ]; then
+              echo "release $TAG 的目标 commit 是 ${target_sha:-$target}，但本次构建 commit 是 $GITHUB_SHA，拒绝发布"
+              exit 1
+            fi
+          fi
+
+          flags=()
+          if [ -n "$TITLE" ]; then flags+=(--title "$TITLE"); fi
+          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+          if [ "$DRAFT" = "true" ]; then flags+=(--draft); fi
+
+          notes=$(cat <<'EOF'
+          ## 安装
+
+          把 `TTT-MIX.ypk` 放到游戏的 `expansions` 文件夹；安卓可用 YGOMobile 作为打开方式导入一次自动载入。
+          `TTT-MIX.ypk.sha256` 是本包的校验和，Linux/macOS 可用 `sha256sum -c TTT-MIX.ypk.sha256` 核对，Windows 可用 `certutil -hashfile TTT-MIX.ypk SHA256` 核对。
+
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，校验通过后仅更新附件"
+            gh release upload "$TAG" dist/TTT-MIX.ypk dist/TTT-MIX.ypk.sha256 --clobber
+          else
+            gh release create "$TAG" dist/TTT-MIX.ypk dist/TTT-MIX.ypk.sha256 \
+              --target "$GITHUB_SHA" --generate-notes --notes "$notes" "${flags[@]}"
+          fi
