@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""build_lflist / verify_lflist 共用：异画识别。
+"""build_lflist / verify_lflist 共用：异画识别与数量兜底。
 
 客户端的禁限表查询先按 alias 换成原卡号（MDPro3 Banlist.GetQuantity、老 YGOPro
 get_duel_code，EDOPro 非白名单模式下查不到自身就回落 alias），所以异画自己的
@@ -10,14 +10,28 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 MARKER_RE = re.compile(r"\s*★[^\n]*环境\s*$")
 TYPE_TOKEN = 0x4000
 
+# 合理性区间：上游卡库或异画判定一旦异常（字段改名、texts 缺失），差集会跟着失真。
+MIN_UNIVERSE, MAX_UNIVERSE = 10000, 30000
+MIN_ALTS, MAX_ALTS = 400, 1200
+
 
 def norm(text: str | None) -> str:
     return MARKER_RE.sub("", (text or "").replace("\r\n", "\n").replace("\r", "\n")).strip()
+
+
+def check_counts(n_universe: int, n_alts: int) -> None:
+    if not MIN_UNIVERSE <= n_universe <= MAX_UNIVERSE:
+        sys.exit(f"[错误] 全集 {n_universe} 张，超出合理区间 "
+                 f"{MIN_UNIVERSE}~{MAX_UNIVERSE}，检查 cards.cdb 是否完整")
+    if not MIN_ALTS <= n_alts <= MAX_ALTS:
+        sys.exit(f"[错误] 识别到异画 {n_alts} 张，超出合理区间 "
+                 f"{MIN_ALTS}~{MAX_ALTS}，检查 alias/文本比对是否失效")
 
 
 def open_cdb(path: Path) -> sqlite3.Connection:

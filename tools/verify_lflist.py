@@ -13,25 +13,12 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sqlite3
 import sys
 from pathlib import Path
 
-from lflist_common import open_cdb, read_alts
+from lflist_common import check_counts, open_cdb, read_alts
 
 ENTRY_RE = re.compile(r"^\s*(\d{1,9})\s+([0-3])(?:\s*--.*)?$")
-
-MIN_UNIVERSE, MAX_UNIVERSE = 10000, 30000
-MIN_ALTS, MAX_ALTS = 400, 1200
-
-
-def check_counts(n_universe: int, n_alts: int) -> None:
-    if not MIN_UNIVERSE <= n_universe <= MAX_UNIVERSE:
-        sys.exit(f"[错误] 全集 {n_universe} 张，超出合理区间 "
-                 f"{MIN_UNIVERSE}~{MAX_UNIVERSE}，检查 cards.cdb 是否完整")
-    if not MIN_ALTS <= n_alts <= MAX_ALTS:
-        sys.exit(f"[错误] 识别到异画 {n_alts} 张，超出合理区间 "
-                 f"{MIN_ALTS}~{MAX_ALTS}，检查 alias/文本比对是否失效")
 
 
 def ids_of(paths) -> set[int]:
@@ -78,8 +65,7 @@ def main() -> int:
     alts = read_alts(Path(args.cards))
     order, data = load(Path(args.lflist))
     _, baseline = load(Path(args.baseline)) if args.baseline else ([], {})
-    # 生成端把旧表卡号并进全集（防上游一时缺卡导致放行），守门端必须同口径，
-    # 否则这半边等于没人守。
+    # 与生成端同口径：旧表卡号也计入全集。
     if baseline:
         universe |= set().union(*[set(s) for s in baseline.values()])
     check_counts(len(universe), len(alts))
