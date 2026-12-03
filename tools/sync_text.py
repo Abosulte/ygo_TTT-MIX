@@ -23,7 +23,7 @@ AI_PREFIX = "【AI专用卡】"
 MARK_RE = re.compile(r"\n*★[^\n]*环境\s*$")
 OVERLAYS = ("5_", "6_")
 
-# datas 里属于「卡片素质」的列：变化多半是源数，老环境可能要保留旧值，报告里单独告警
+# 会改变对局强度的字段：变化多为源数，报告里单独告警
 STAT_FIELDS = {"type", "atk", "def", "level", "race", "attribute"}
 FIELD_LABEL = {
     "ot": "OT 标记", "alias": "同名/异画指向", "setcode": "字段码",
@@ -111,6 +111,7 @@ def diff_block(old: str, new: str) -> list[str]:
 
 def plan(targets, cols, cards):
     """逐卡算出改动，不写库。"""
+    pos = {c: i for i, c in enumerate(cols)}  # 按列名取上游值，不依赖列顺序
     out = []
     for target in targets:
         con = connect(target)
@@ -129,8 +130,8 @@ def plan(targets, cols, cards):
                     missing += 1
                     continue
                 up_name, up_desc, up_data = cards[cid]
-                data_diffs = [{"col": c, "old": row[c], "new": up_data[i]}
-                              for i, c in enumerate(tcols) if row[c] != up_data[i]]
+                data_diffs = [{"col": c, "old": row[c], "new": up_data[pos[c]]}
+                              for c in tcols if row[c] != up_data[pos[c]]]
                 old_name, old_desc = row["name"] or "", row["desc"] or ""
                 new_desc = rebuild(old_desc, up_desc)
                 if not (data_diffs or up_name != old_name or new_desc != old_desc):

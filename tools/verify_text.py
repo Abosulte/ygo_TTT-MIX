@@ -54,7 +54,8 @@ def main() -> int:
         sys.exit("[错误] lflist-rules.json 里没有 card_sync")
     base_dir = Path(args.baseline)
 
-    _, cards = load_cards(Path(args.cards))
+    up_cols, cards = load_cards(Path(args.cards))
+    up_pos = {c: i for i, c in enumerate(up_cols)}
     errors: list[str] = []
     text_changed = 0
     data_changed = 0
@@ -74,6 +75,10 @@ def main() -> int:
             dcols = [r[1] for r in cur.execute("PRAGMA table_info(datas)")]
             di = {c: n for n, c in enumerate(dcols)}
             data_cols = [c for c in dcols if c != "id"]
+            if set(data_cols) != set(up_cols):
+                errors.append(f"{target.name}：datas 列与上游不一致 "
+                              f"（{sorted(set(data_cols) ^ set(up_cols))}）")
+                continue
             old_data = table_rows(old, "datas")
             new_data = table_rows(cur, "datas")
             if set(old_data) != set(new_data):
@@ -107,8 +112,7 @@ def main() -> int:
                             errors.append(f"{target.name} {cid}：上游查无此卡却被改动字段")
                     else:
                         up = cards[cid][2]
-                        bad = [c for n, c in enumerate(data_cols)
-                               if new_d[di[c]] != up[n]]
+                        bad = [c for c in data_cols if new_d[di[c]] != up[up_pos[c]]]
                         if bad:
                             errors.append(f"{target.name} {cid}：字段未跟上上游"
                                           f"（{'、'.join(bad)}）")
