@@ -174,7 +174,7 @@ jobs:
           if not direct:
               print(auto)
               raise SystemExit
-          block = "## 其他改动\n" + direct
+          block = "## What's Changed\n" + direct
           marker = "**Full Changelog**"
           if marker in auto:
               print(auto.replace(marker, block + "\n\n" + marker, 1))
