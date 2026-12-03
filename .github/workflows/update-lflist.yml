@@ -14,6 +14,10 @@ on:
         description: "单次允许新增的禁卡上限（超过即中止）"
         default: "500"
         required: false
+      max_text:
+        description: "单次允许同步的效果文本改动张数上限（超过即只报告不写库）"
+        default: "200"
+        required: false
       adopt:
         description: "自动收录异画"
         type: boolean
@@ -29,6 +33,8 @@ on:
       - "TTT-MIX/lflist.conf"
       - "tools/build_lflist.py"
       - "tools/adopt_cards.py"
+      - "tools/sync_text.py"
+      - "tools/verify_text.py"
       - "tools/verify_lflist.py"
       - "tools/lflist_common.py"
       - "tools/lflist-rules.json"
@@ -116,7 +122,32 @@ jobs:
           PY
 
       - name: 备份基线
-        run: cp TTT-MIX/lflist.conf /tmp/lflist.baseline.conf
+        run: |
+          cp TTT-MIX/lflist.conf /tmp/lflist.baseline.conf
+          # 文本同步的守门要拿「改之前」的副本逐字段比对
+          mkdir -p /tmp/text-baseline
+          cp TTT-MIX/[1-4]_*.cdb /tmp/text-baseline/
+
+      - name: 同步卡名与效果文本
+        # 必须排在「收录异画」之前：adopt_cards 的异画判定要逐字比 desc，
+        # 池内文本没跟上上游时，会把「文本不同」误判成存疑。
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "${{ inputs.dry_run }}" = "true" ]; then args+=(--dry-run); fi
+          python tools/sync_text.py \
+            --cards /tmp/cards.cdb \
+            --rules tools/lflist-rules.json \
+            --report /tmp/text.md \
+            --max-changes "${{ inputs.max_text || '200' }}" "${args[@]}"
+
+      - name: 文本守门检查
+        run: |
+          python tools/verify_text.py \
+            --cards /tmp/cards.cdb \
+            --rules tools/lflist-rules.json \
+            --baseline /tmp/text-baseline \
+            --max-changes "${{ inputs.max_text || '200' }}"
 
       - name: 收录异画
         # 非 dispatch 时 inputs 为 null，不能与 false 比较
@@ -182,6 +213,10 @@ jobs:
       - name: 汇总报告
         run: |
           {
+            echo "## 卡名与效果文本同步"
+            echo
+            cat /tmp/text.md 2>/dev/null || echo "（本次失败，未生成报告）"
+            echo
             echo "## 异画收录"
             echo
             cat /tmp/adopt.md 2>/dev/null || echo "（本次跳过）"
@@ -212,8 +247,8 @@ jobs:
             TTT-MIX/pics
             tools/lflist-state.json
           commit-message: |
-            自动更新禁限表（${{ github.run_id }}）
+            自动更新卡池、效果文本与禁限表（${{ github.run_id }}）
 
             上游 cards.cdb ${{ needs.check.outputs.sha }}
-          title: 自动更新禁限表
+          title: 自动更新卡池、效果文本与禁限表
           body-path: /tmp/pr-body.md
