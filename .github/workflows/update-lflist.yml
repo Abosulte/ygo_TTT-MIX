@@ -23,7 +23,7 @@ on:
         type: boolean
         default: true
       dry_run:
-        description: "只生成和检查，不开 PR"
+        description: "只跑流程、不开 PR（评审用）"
         type: boolean
         default: false
   push:
@@ -130,28 +130,20 @@ jobs:
           cp TTT-MIX/[1-4]_*.cdb /tmp/text-baseline/
 
       - name: 统一效果文本行尾
-        # 上游 cards.cdb 的 desc 一律 CRLF，池内是「正文 CRLF + 标记 LF」的混排。
-        # 先统一格式再同步内容，sync_text 才能按上游写法逐字比对。
+        # 行尾先对齐上游（CRLF），下一步的逐字比对才有意义
         run: |
-          set -euo pipefail
-          args=()
-          if [ "${{ inputs.dry_run }}" = "true" ]; then args+=(--dry-run); fi
           python tools/normalize_text.py \
             --rules tools/lflist-rules.json \
-            --report /tmp/normalize.md "${args[@]}"
+            --report /tmp/normalize.md
 
       - name: 同步卡名与效果文本
-        # 必须排在「收录异画」之前：adopt_cards 的异画判定要逐字比 desc，
-        # 池内文本没跟上上游时，会把「文本不同」误判成存疑。
+        # 必须排在「收录异画」之前：异画判定要逐字比 desc
         run: |
-          set -euo pipefail
-          args=()
-          if [ "${{ inputs.dry_run }}" = "true" ]; then args+=(--dry-run); fi
           python tools/sync_text.py \
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --report /tmp/text.md \
-            --max-changes "${{ inputs.max_text || '200' }}" "${args[@]}"
+            --max-changes "${{ inputs.max_text || '200' }}"
 
       - name: 文本守门检查
         run: |
@@ -165,15 +157,12 @@ jobs:
         # 非 dispatch 时 inputs 为 null，不能与 false 比较
         if: github.event_name != 'workflow_dispatch' || inputs.adopt
         run: |
-          set -euo pipefail
-          args=()
-          if [ "${{ inputs.dry_run }}" = "true" ]; then args+=(--dry-run); fi
           python tools/adopt_cards.py \
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --pics TTT-MIX/pics \
             --deny tools/adopt-deny.txt \
-            --report /tmp/adopt.md "${args[@]}"
+            --report /tmp/adopt.md
 
       - name: 重建禁限表
         run: |

@@ -1,21 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把上游 cards.cdb 的卡名与效果文本同步进环境卡池（1-4 号 cdb）。
+"""把上游 cards.cdb 的卡名与效果文本同步进环境卡池（1-4 号库）。
 
-只动 texts 的 name 与 desc；datas、str1~16 一律不碰。
-desc 的「头部装饰」（4 号库的 AI 专用前缀）和「尾部环境标记」（★…环境）原样保留，
-中间正文整段换成 cards.cdb 的 desc——上游怎么写就怎么用，不做语义判断。
-行尾一律跟随上游（CRLF），由 normalize_text.py 负责统一，本脚本写回时也用同一行尾。
-
-5_Neweffect / 6_SC_Newtext 是覆盖层，不在同步范围内，只在报告里提示维护者：
-被改动的卡如果同时出现在这两个库里，需要人工判断要不要顺带更新对照文本。
+只动 texts 的 name 与 desc，datas 和 str1~16 不碰。
+desc 的头部装饰（4 号库的 AI 前缀）与尾部环境标记（★…环境）原样保留，只换中间正文。
+行尾跟随上游（CRLF），由 normalize_text.py 先行统一。
+5/6 号库不参与同步，只在其卡被改动时提示维护者人工判断。
 """
 from __future__ import annotations
 
 import argparse
 import difflib
 import json
-import os
 import re
 import sqlite3
 import sys
@@ -27,22 +23,24 @@ OVERLAYS = ("5_", "6_")
 
 
 def upstream_nl(descs) -> str:
-    """上游 desc 的主流行尾。实测 ygopro-database 的 zh-CN 全为 CRLF，零纯 LF。"""
+    """上游 desc 的主流行尾。"""
     crlf = sum((d or "").count("\r\n") for d in descs)
     lf = sum((d or "").count("\n") for d in descs) - crlf
     return "\r\n" if crlf >= lf else "\n"
 
 
+def norm_nl(s: str | None) -> str:
+    """行尾折叠成 \\n，用于内容比对。"""
+    return (s or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def split_desc(desc: str) -> tuple[str, str, str]:
-    """拆成（头部装饰, 正文, 尾部环境标记），一律用 \\n 处理。"""
-    d = (desc or "").replace("\r\n", "\n").replace("\r", "\n")
+    """拆成（头部装饰, 正文, 尾部环境标记），统一按 \\n 处理。"""
+    d = norm_nl(desc)
     head = ""
     if d.startswith(AI_PREFIX):
         i = d.find("\n")
-        if i >= 0:
-            head, d = d[: i + 1], d[i + 1 :]
-        else:
-            head, d = d, ""
+        head, d = (d[: i + 1], d[i + 1 :]) if i >= 0 else (d, "")
     tail = ""
     m = MARK_RE.search(d)
     if m:
@@ -50,21 +48,11 @@ def split_desc(desc: str) -> tuple[str, str, str]:
     return head, d.strip("\n"), tail
 
 
-def norm_nl(s: str | None) -> str:
-    """行尾统一成 \\n，用于内容比对（不改原文件的行尾）。"""
-    return (s or "").replace("\r\n", "\n").replace("\r", "\n")
-
-
-def content_desc(old_desc: str, new_body: str) -> str:
-    """头部装饰 + 上游正文 + 尾部标记，行尾统一为 \\n。"""
+def rebuild(old_desc: str, new_body: str, nl: str = "\r\n") -> str:
+    """头部装饰 + 上游正文 + 尾部标记，行尾用 nl。"""
     head, _, tail = split_desc(old_desc)
     body = norm_nl(new_body).strip("\n")
-    return f"{head}{body}{tail}"
-
-
-def rebuild(old_desc: str, new_body: str, nl: str = "\r\n") -> str:
-    """写回时按上游行尾（CRLF）。各库行尾由 normalize_text.py 先行统一。"""
-    return content_desc(old_desc, new_body).replace("\n", nl)
+    return f"{head}{body}{tail}".replace("\n", nl)
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -93,16 +81,73 @@ def load_ids(path: Path) -> set[int]:
 def diff_block(label: str, old: str, new: str) -> list[str]:
     if old == new:
         return []
-    # 仅用于展示：行尾统一，避免 CRLF/LF 把 diff 搅成噪音
-    old = old.replace("\r\n", "\n").replace("\r", "\n")
-    new = new.replace("\r\n", "\n").replace("\r", "\n")
+    # 展示用：行尾统一，避免 CRLF/LF 制造噪音
     lines = list(difflib.unified_diff(
-        old.split("\n"), new.split("\n"),
+        norm_nl(old).split("\n"), norm_nl(new).split("\n"),
         fromfile=f"改前 / {label}", tofile=f"改后 / {label}", lineterm="", n=2))
-    # 过长的卡（脚本类文本）截断，避免 PR 正文爆炸
+    # 脚本类长文本截断，避免 PR 正文爆炸
     if len(lines) > 60:
         lines = lines[:60] + [f"…（diff 共 {len(lines)} 行，已截断）"]
     return lines
+
+
+def plan(targets, cards, nl) -> list[tuple[Path, list[dict], int]]:
+    """逐卡算出改动，不写库。返回 [(目标, 改动列表, 上游查无张数)]。"""
+    out = []
+    for target in targets:
+        con = connect(target)
+        try:
+            has_name = "name" in [r[1] for r in con.execute("PRAGMA table_info(texts)")]
+            file_changes = []
+            missing = 0
+            for row in con.execute("SELECT id, name, desc FROM texts"):
+                cid = int(row["id"])
+                if cid not in cards:
+                    missing += 1
+                    continue
+                name_old, desc_old = row["name"] or "", row["desc"] or ""
+                name_new = cards[cid][0]
+                name_changed = has_name and name_new != name_old
+                desc_new = rebuild(desc_old, cards[cid][1], nl)
+                desc_changed = desc_new != desc_old
+                if not (name_changed or desc_changed):
+                    continue
+                file_changes.append({
+                    "id": cid, "file": target.name,
+                    "name_old": name_old, "name_new": name_new,
+                    "name_changed": name_changed,
+                    "desc_old": desc_old, "desc_new": desc_new,
+                    "desc_changed": desc_changed,
+                })
+            out.append((target, file_changes, missing))
+        finally:
+            con.close()
+    return out
+
+
+def apply(planned) -> None:
+    """按 plan 的结果写库，并逐库 integrity_check。"""
+    for target, file_changes, _ in planned:
+        if not file_changes:
+            continue
+        con = connect(target)
+        try:
+            for c in file_changes:
+                sets, vals = [], []
+                if c["name_changed"]:
+                    sets.append("name=?")
+                    vals.append(c["name_new"])
+                if c["desc_changed"]:
+                    sets.append("desc=?")
+                    vals.append(c["desc_new"])
+                con.execute(f"UPDATE texts SET {', '.join(sets)} WHERE id=?",
+                            (*vals, c["id"]))
+            con.commit()
+            ok = con.execute("PRAGMA integrity_check").fetchone()[0]
+            if ok != "ok":
+                raise RuntimeError(f"{target.name} integrity_check 失败: {ok}")
+        finally:
+            con.close()
 
 
 def main() -> int:
@@ -119,97 +164,39 @@ def main() -> int:
     rules = json.loads(rules_path.read_text(encoding="utf-8"))
     targets = [(rules_path.parent / p).resolve() for p in rules.get("text_sync", [])]
     if not targets:
-        sys.exit("[错误] lflist-rules.json 里没有 text_sync（1-4 号 cdb 的清单）")
+        sys.exit("[错误] lflist-rules.json 里没有 text_sync")
     for p in targets:
         if not p.is_file():
             sys.exit(f"[错误] 找不到卡池文件 {p}")
 
-    overlays: dict[str, set[int]] = {}
-    for p in targets[0].parent.glob("*.cdb"):
-        if p.name.startswith(OVERLAYS):
-            overlays[p.name] = load_ids(p)
+    overlays = {p.name: load_ids(p) for p in targets[0].parent.glob("*.cdb")
+                if p.name.startswith(OVERLAYS)}
 
     cards = load_cards(Path(args.cards))
-    nl = upstream_nl(d for _, d in cards.values())
-    changes: list[dict] = []
-    stats: list[str] = []
-
-    for target in targets:
-        con = connect(target)
-        try:
-            dcols = [r[1] for r in con.execute("PRAGMA table_info(datas)")]
-            tcols = [r[1] for r in con.execute("PRAGMA table_info(texts)")]
-            has_name = "name" in tcols
-            rows = list(con.execute("SELECT id, name, desc FROM texts"))
-            updated = 0
-            missing = 0
-            for row in rows:
-                cid = int(row["id"])
-                if cid not in cards:
-                    missing += 1
-                    continue
-                new_name = row["name"] or ""
-                old_desc = row["desc"] or ""
-                card_name = cards[cid][0]
-                name_changed = has_name and card_name != new_name
-                new_desc = rebuild(old_desc, cards[cid][1], nl)
-                # 逐字比对（含行尾）：卡库行尾由 normalize_text.py 先行统一为上游格式，
-                # 这里若还发现行尾不一致，说明该卡是被手改过，顺手纠正回来
-                desc_changed = new_desc != old_desc
-                if not (name_changed or desc_changed):
-                    continue
-                changes.append({
-                    "file": target.name, "id": cid,
-                    "name_old": new_name, "name_new": card_name,
-                    "name_changed": name_changed,
-                    "desc_old": row["desc"] or "", "desc_new": new_desc,
-                    "desc_changed": desc_changed,
-                })
-                if not args.dry_run:
-                    sets, vals = [], []
-                    if name_changed:
-                        sets.append("name=?")
-                        vals.append(card_name)
-                    if desc_changed:
-                        sets.append("desc=?")
-                        vals.append(new_desc)
-                    con.execute(f"UPDATE texts SET {', '.join(sets)} WHERE id=?", (*vals, cid))
-                updated += 1
-            if not args.dry_run:
-                con.commit()
-                ok = con.execute("PRAGMA integrity_check").fetchone()[0]
-                if ok != "ok":
-                    raise RuntimeError(f"{target.name} integrity_check 失败: {ok}")
-            stats.append(f"{target.name}：{'待改' if args.dry_run else '已改'} {updated} 张，"
-                         f"上游查无保持原样 {missing} 张")
-        finally:
-            con.close()
-
+    planned = plan(targets, cards, upstream_nl(d for _, d in cards.values()))
+    changes = [c for _, cs, _ in planned for c in cs]
     over = len(changes) > args.max_changes
-    if over:
-        print(f"[跳过] 待改动 {len(changes)} 张，超过单次上限 {args.max_changes}；"
-              f"本次未写库（入库前仍会照常重建禁表）", file=sys.stderr)
-        if not args.dry_run:
-            sys.exit(f"[中止] 改动量异常，请人工确认后调大 --max-changes")
 
-    # ---- 报告 ----
-    lines = ["## 效果文本同步", ""]
-    lines.append(f"- 上游卡库 {len(cards)} 张来源：`{Path(args.cards).name}`")
-    lines += [f"- {s}" for s in stats]
-    lines.append(f"- 合计{'待改' if args.dry_run else '改动'} **{len(changes)} 张**"
-                 f"（单次上限 {args.max_changes}）")
+    if not args.dry_run and not over:
+        apply(planned)
+
+    done = "待改" if (args.dry_run or over) else "已改"
+    lines = ["## 效果文本同步", "",
+             f"- 上游卡库 {len(cards)} 张，来源 `{Path(args.cards).name}`"]
+    lines += [f"- {t.name}：{done} {len(cs)} 张，上游查无保持原样 {m} 张"
+              for t, cs, m in planned]
+    lines.append(f"- 合计{done} **{len(changes)} 张**（单次上限 {args.max_changes}）")
     lines.append("")
 
     if over:
-        lines += [f"> ⚠️ 改动量超过单次上限 {args.max_changes}，本次**没有写库**，只出报告。"
-                  "确认无误后手动调大上限重跑。", ""]
+        lines += [f"> ⚠️ 改动 {len(changes)} 张超过单次上限 {args.max_changes}，"
+                  "本次**没有写库**。确认无误后调大上限重跑。", ""]
 
-    hit = [c for c in changes
-           if any(c["id"] in ids for ids in overlays.values())]
+    hit = [c for c in changes if any(c["id"] in ids for ids in overlays.values())]
     if hit:
         lines += ["### ⚠️ 以下改动卡同时出现在覆盖层，请判断是否同步对照库", "",
-                  "> 覆盖层（5_Neweffect / 6_SC_Newtext）不会被本流程修改。"
-                  "若这是效果变更或简中先行文本，需要人工更新对应库的对照文本。", "",
+                  "> 5/6 号库不会被本流程修改；若是效果变更或简中先行文本，"
+                  "需要人工更新对照文本。", "",
                   "| 卡号 | 卡名 | 出现在 | 本次改动 |", "|---|---|---|---|"]
         for c in hit:
             where = "、".join(n for n, ids in overlays.items() if c["id"] in ids)
@@ -221,28 +208,28 @@ def main() -> int:
     if changes:
         lines += ["### 改动清单", "", "| 卡号 | 卡名 | 卡池 | 卡名 | 效果文本 |",
                   "|---|---|---|---|---|"]
+        lines += [f"| {c['id']} | {c['name_new']} | {c['file']} | "
+                  f"{'改' if c['name_changed'] else '—'} | "
+                  f"{'改' if c['desc_changed'] else '—'} |" for c in changes]
+        lines += ["", "### 逐张明细（改前 / 改后）", ""]
         for c in changes:
-            lines.append(f"| {c['id']} | {c['name_new']} | {c['file']} | "
-                         f"{'改' if c['name_changed'] else '—'} | "
-                         f"{'改' if c['desc_changed'] else '—'} |")
-        lines.append("")
-        lines += ["### 逐张明细（改前 / 改后）", ""]
-        for c in changes:
-            lines.append(f"#### {c['id']} {c['name_new']}（{c['file']}）")
-            lines.append("")
+            lines += [f"#### {c['id']} {c['name_new']}（{c['file']}）", ""]
             if c["name_changed"]:
                 lines.append(f"- 卡名：`{c['name_old']}` → `{c['name_new']}`")
             if c["desc_changed"]:
-                lines.append("")
-                lines.append("```diff")
-                lines += diff_block("效果文本", c["desc_old"], c["desc_new"])
-                lines.append("```")
+                lines += ["", "```diff"] + diff_block("效果文本", c["desc_old"],
+                                                      c["desc_new"]) + ["```"]
             lines.append("")
 
     text = "\n".join(lines).rstrip() + "\n"
     print(text)
     if args.report:
         Path(args.report).write_text(text, encoding="utf-8", newline="\n")
+
+    if over:
+        print(f"[中止] 改动 {len(changes)} 张超过上限 {args.max_changes}，未写库",
+              file=sys.stderr)
+        return 1
     return 0
 
 
