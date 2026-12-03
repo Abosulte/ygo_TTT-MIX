@@ -78,17 +78,19 @@ def load_ids(path: Path) -> set[int]:
         con.close()
 
 
-def diff_block(label: str, old: str, new: str) -> list[str]:
+def diff_block(old: str, new: str) -> list[str]:
+    """改前/改后逐行差异。只留增删与上下文行，不带 diff 的文件头与行号。"""
     if old == new:
         return []
-    # 展示用：行尾统一，避免 CRLF/LF 制造噪音
     lines = list(difflib.unified_diff(
-        norm_nl(old).split("\n"), norm_nl(new).split("\n"),
-        fromfile=f"改前 / {label}", tofile=f"改后 / {label}", lineterm="", n=2))
+        norm_nl(old).split("\n"), norm_nl(new).split("\n"), lineterm="", n=2))
+    body = lines[2:]                      # 丢掉 --- / +++ 文件头
+    if sum(1 for x in body if x.startswith("@@")) == 1:
+        body = [x for x in body if not x.startswith("@@")]   # 单段时行号无意义
     # 脚本类长文本截断，避免 PR 正文爆炸
-    if len(lines) > 60:
-        lines = lines[:60] + [f"…（diff 共 {len(lines)} 行，已截断）"]
-    return lines
+    if len(body) > 60:
+        body = body[:60] + [f"…（diff 共 {len(body)} 行，已截断）"]
+    return body
 
 
 def plan(targets, cards, nl) -> list[tuple[Path, list[dict], int]]:
@@ -217,8 +219,7 @@ def main() -> int:
             if c["name_changed"]:
                 lines.append(f"- 卡名：`{c['name_old']}` → `{c['name_new']}`")
             if c["desc_changed"]:
-                lines += ["", "```diff"] + diff_block("效果文本", c["desc_old"],
-                                                      c["desc_new"]) + ["```"]
+                lines += ["", "```diff"] + diff_block(c["desc_old"], c["desc_new"]) + ["```"]
             lines.append("")
 
     text = "\n".join(lines).rstrip() + "\n"
