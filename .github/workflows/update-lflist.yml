@@ -214,17 +214,12 @@ jobs:
       - name: 汇总报告
         run: |
           {
-            echo "## 效果文本行尾统一"
+            # 行尾、文本、异画三份报告自带标题，这里只在前面补分隔
+            cat /tmp/normalize.md 2>/dev/null || echo "（行尾统一失败，未生成报告）"
             echo
-            cat /tmp/normalize.md 2>/dev/null || echo "（本次失败，未生成报告）"
+            cat /tmp/text.md 2>/dev/null || echo "（文本同步失败，未生成报告）"
             echo
-            echo "## 卡名与效果文本同步"
-            echo
-            cat /tmp/text.md 2>/dev/null || echo "（本次失败，未生成报告）"
-            echo
-            echo "## 异画收录"
-            echo
-            cat /tmp/adopt.md 2>/dev/null || echo "（本次跳过）"
+            cat /tmp/adopt.md 2>/dev/null || echo "（异画收录跳过）"
             echo
             echo "## 禁限表重建"
             echo
@@ -235,8 +230,11 @@ jobs:
             git status --porcelain
             echo '```'
             echo
-            echo "> 合并本 PR 会把 \`tools/lflist-state.json\` 的 \`cards_sha\` 一起写入，"
-            echo "> 之后的定时任务才会认为这个上游版本已同步。"
+            # 只有真的写了 state 才提示，否则会误导
+            if git status --porcelain -- tools/lflist-state.json | grep -q .; then
+              echo "> 合并本 PR 会把 \`tools/lflist-state.json\` 的 \`cards_sha\` 一起写入，"
+              echo "> 之后的定时任务才会认为这个上游版本已同步。"
+            fi
           } > /tmp/pr-body.md
           cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
 
