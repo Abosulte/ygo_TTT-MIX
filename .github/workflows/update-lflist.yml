@@ -221,8 +221,6 @@ jobs:
             echo
             cat /tmp/adopt.md 2>/dev/null || echo "（异画收录跳过）"
             echo
-            echo "## 禁限表重建"
-            echo
             cat /tmp/report.md
             echo
             echo "## 改动文件"
