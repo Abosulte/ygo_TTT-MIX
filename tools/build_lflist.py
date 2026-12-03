@@ -231,7 +231,7 @@ def main() -> int:
     print(summary)
     if args.report:
         with open(args.report, "w", encoding="utf-8", newline="\n") as f:
-            f.write("# 禁限表重建报告\n\n"
+            f.write("## 禁限表重建\n\n"
                     f"全集卡库：`{Path(args.cards).name}`（{len(universe)} 张）\n\n" + summary)
     return 0
 

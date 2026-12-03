@@ -14,12 +14,16 @@ on:
         description: "单次允许新增的禁卡上限（超过即中止）"
         default: "500"
         required: false
+      max_text:
+        description: "单次允许同步的效果文本改动张数上限（超过即只报告不写库）"
+        default: "200"
+        required: false
       adopt:
         description: "自动收录异画"
         type: boolean
         default: true
       dry_run:
-        description: "只生成和检查，不开 PR"
+        description: "只跑流程、不开 PR（评审用）"
         type: boolean
         default: false
   push:
@@ -29,6 +33,9 @@ on:
       - "TTT-MIX/lflist.conf"
       - "tools/build_lflist.py"
       - "tools/adopt_cards.py"
+      - "tools/sync_text.py"
+      - "tools/normalize_text.py"
+      - "tools/verify_text.py"
       - "tools/verify_lflist.py"
       - "tools/lflist_common.py"
       - "tools/lflist-rules.json"
@@ -116,21 +123,46 @@ jobs:
           PY
 
       - name: 备份基线
-        run: cp TTT-MIX/lflist.conf /tmp/lflist.baseline.conf
+        run: |
+          cp TTT-MIX/lflist.conf /tmp/lflist.baseline.conf
+          # 文本同步的守门要拿「改之前」的副本逐字段比对
+          mkdir -p /tmp/text-baseline
+          cp TTT-MIX/[1-4]_*.cdb /tmp/text-baseline/
+
+      - name: 统一效果文本行尾
+        # 行尾先对齐上游（CRLF），下一步的逐字比对才有意义
+        run: |
+          python tools/normalize_text.py \
+            --rules tools/lflist-rules.json \
+            --report /tmp/normalize.md
+
+      - name: 同步卡名与效果文本
+        # 必须排在「收录异画」之前：异画判定要逐字比 desc
+        run: |
+          python tools/sync_text.py \
+            --cards /tmp/cards.cdb \
+            --rules tools/lflist-rules.json \
+            --report /tmp/text.md \
+            --max-changes "${{ inputs.max_text || '200' }}"
+
+      - name: 文本守门检查
+        run: |
+          python tools/verify_text.py \
+            --cards /tmp/cards.cdb \
+            --rules tools/lflist-rules.json \
+            --baseline /tmp/text-baseline \
+            --max-changes "${{ inputs.max_text || '200' }}"
 
       - name: 收录异画
         # 非 dispatch 时 inputs 为 null，不能与 false 比较
         if: github.event_name != 'workflow_dispatch' || inputs.adopt
         run: |
-          set -euo pipefail
-          args=()
-          if [ "${{ inputs.dry_run }}" = "true" ]; then args+=(--dry-run); fi
           python tools/adopt_cards.py \
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --pics TTT-MIX/pics \
             --deny tools/adopt-deny.txt \
-            --report /tmp/adopt.md "${args[@]}"
+            --report /tmp/adopt.md
 
       - name: 重建禁限表
         run: |
@@ -182,11 +214,12 @@ jobs:
       - name: 汇总报告
         run: |
           {
-            echo "## 异画收录"
+            # 行尾、文本、异画三份报告自带标题，这里只在前面补分隔
+            cat /tmp/normalize.md 2>/dev/null || echo "（行尾统一失败，未生成报告）"
             echo
-            cat /tmp/adopt.md 2>/dev/null || echo "（本次跳过）"
+            cat /tmp/text.md 2>/dev/null || echo "（文本同步失败，未生成报告）"
             echo
-            echo "## 禁限表重建"
+            cat /tmp/adopt.md 2>/dev/null || echo "（异画收录跳过）"
             echo
             cat /tmp/report.md
             echo
@@ -195,8 +228,11 @@ jobs:
             git status --porcelain
             echo '```'
             echo
-            echo "> 合并本 PR 会把 \`tools/lflist-state.json\` 的 \`cards_sha\` 一起写入，"
-            echo "> 之后的定时任务才会认为这个上游版本已同步。"
+            # 只有真的写了 state 才提示，否则会误导
+            if git status --porcelain -- tools/lflist-state.json | grep -q .; then
+              echo "> 合并本 PR 会把 \`tools/lflist-state.json\` 的 \`cards_sha\` 一起写入，"
+              echo "> 之后的定时任务才会认为这个上游版本已同步。"
+            fi
           } > /tmp/pr-body.md
           cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -212,8 +248,8 @@ jobs:
             TTT-MIX/pics
             tools/lflist-state.json
           commit-message: |
-            自动更新禁限表（${{ github.run_id }}）
+            自动更新卡池、效果文本与禁限表（${{ github.run_id }}）
 
             上游 cards.cdb ${{ needs.check.outputs.sha }}
-          title: 自动更新禁限表
+          title: 自动更新卡池、效果文本与禁限表
           body-path: /tmp/pr-body.md

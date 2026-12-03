@@ -202,7 +202,7 @@ def main() -> int:
         print(f"[{'待收录' if args.dry_run else '收录'}] {cid} {row['name']} → {target.name}"
               f"（本体 {base}，卡图 {pic}）")
     lines = [
-        "# 异画收录报告",
+        "## 异画收录",
         "",
         f"- 全集 {len(cards)} 张，卡池 {len(pool_ids)} 张",
         (f"- 自动收录 {len(adopt)} 张（**超过单次上限 {args.max_adopt}，本次全部跳过**）"
