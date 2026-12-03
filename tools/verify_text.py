@@ -6,8 +6,9 @@
   1. datas 全字段零改动；
   2. texts 的 str1~16 零改动，卡数与卡号集合不变；
   3. 每张卡的 desc 头部装饰（AI 专用前缀）与尾部环境标记逐字保留；
-  4. 上游有这张卡时 name/正文必须等于上游；上游查无时 name/desc 必须原样；
-  5. 改动张数不超过上限。
+  4. 每张卡的 desc 行尾必须是纯 CRLF（与上游一致），不得混 LF / 孤立 CR；
+  5. 上游有这张卡时 name/正文必须等于上游；上游查无时 name/desc 必须原样；
+  6. 改动张数不超过上限。
 """
 from __future__ import annotations
 
@@ -59,6 +60,7 @@ def main() -> int:
         con.close()
 
     errors: list[str] = []
+    bad_nl: list[str] = []
     changed = 0
 
     for target in targets:
@@ -96,9 +98,16 @@ def main() -> int:
                         break
                 old_name, old_desc = old_row[i_name] or "", old_row[i_desc] or ""
                 new_name, new_desc = new_row[i_name] or "", new_row[i_desc] or ""
-                # 行尾差异不算改动（卡内 CRLF/LF 本来就混用）
+                # 行尾差异不算改动（内容比对上文已含）；行尾本身由下面第 4 项单独守
                 if (old_name, norm_nl(old_desc)) != (new_name, norm_nl(new_desc)):
                     changed += 1
+
+                crlf = new_desc.count("\r\n")
+                lone_lf = new_desc.count("\n") - crlf
+                lone_cr = new_desc.count("\r") - crlf
+                if lone_lf or lone_cr:
+                    bad_nl.append(f"{target.name} {cid}：行尾不是纯 CRLF"
+                                  f"（裸 LF {lone_lf}、孤立 CR {lone_cr}）")
 
                 head_o, _, tail_o = split_desc(old_desc)
                 head_n, body_n, tail_n = split_desc(new_desc)
@@ -121,6 +130,10 @@ def main() -> int:
         finally:
             cur.close()
             old.close()
+
+    if bad_nl:
+        errors.append(f"行尾未统一为 CRLF 的卡共 {len(bad_nl)} 张（示例："
+                      + "；".join(bad_nl[:3]) + "）")
 
     if changed > args.max_changes:
         errors.append(f"改动 {changed} 张，超过单次上限 {args.max_changes}")

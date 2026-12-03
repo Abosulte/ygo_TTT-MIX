@@ -34,6 +34,7 @@ on:
       - "tools/build_lflist.py"
       - "tools/adopt_cards.py"
       - "tools/sync_text.py"
+      - "tools/normalize_text.py"
       - "tools/verify_text.py"
       - "tools/verify_lflist.py"
       - "tools/lflist_common.py"
@@ -128,6 +129,17 @@ jobs:
           mkdir -p /tmp/text-baseline
           cp TTT-MIX/[1-4]_*.cdb /tmp/text-baseline/
 
+      - name: 统一效果文本行尾
+        # 上游 cards.cdb 的 desc 一律 CRLF，池内是「正文 CRLF + 标记 LF」的混排。
+        # 先统一格式再同步内容，sync_text 才能按上游写法逐字比对。
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "${{ inputs.dry_run }}" = "true" ]; then args+=(--dry-run); fi
+          python tools/normalize_text.py \
+            --rules tools/lflist-rules.json \
+            --report /tmp/normalize.md "${args[@]}"
+
       - name: 同步卡名与效果文本
         # 必须排在「收录异画」之前：adopt_cards 的异画判定要逐字比 desc，
         # 池内文本没跟上上游时，会把「文本不同」误判成存疑。
@@ -213,6 +225,10 @@ jobs:
       - name: 汇总报告
         run: |
           {
+            echo "## 效果文本行尾统一"
+            echo
+            cat /tmp/normalize.md 2>/dev/null || echo "（本次失败，未生成报告）"
+            echo
             echo "## 卡名与效果文本同步"
             echo
             cat /tmp/text.md 2>/dev/null || echo "（本次失败，未生成报告）"

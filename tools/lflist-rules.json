@@ -35,6 +35,15 @@
     "../TTT-MIX/3_506_only_TTT.cdb",
     "../TTT-MIX/4_AI_cards_TTT.cdb"
   ],
+  "_text_normalize说明": "参与行尾统一的卡库（相对本文件）。含 5/6 覆盖层——它们同样是游戏里显示的文本，行尾必须与上游一致（CRLF）。",
+  "text_normalize": [
+    "../TTT-MIX/1_goat_base_TTT.cdb",
+    "../TTT-MIX/2_408_only_TTT.cdb",
+    "../TTT-MIX/3_506_only_TTT.cdb",
+    "../TTT-MIX/4_AI_cards_TTT.cdb",
+    "../TTT-MIX/5_Neweffect_TTT.cdb",
+    "../TTT-MIX/6_SC_Newtext_TTT.cdb"
+  ],
   "sanity": {
     "universe": [
       10000,

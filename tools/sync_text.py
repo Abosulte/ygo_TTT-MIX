@@ -5,6 +5,7 @@
 只动 texts 的 name 与 desc；datas、str1~16 一律不碰。
 desc 的「头部装饰」（4 号库的 AI 专用前缀）和「尾部环境标记」（★…环境）原样保留，
 中间正文整段换成 cards.cdb 的 desc——上游怎么写就怎么用，不做语义判断。
+行尾一律跟随上游（CRLF），由 normalize_text.py 负责统一，本脚本写回时也用同一行尾。
 
 5_Neweffect / 6_SC_Newtext 是覆盖层，不在同步范围内，只在报告里提示维护者：
 被改动的卡如果同时出现在这两个库里，需要人工判断要不要顺带更新对照文本。
@@ -25,23 +26,11 @@ MARK_RE = re.compile(r"\n*★[^\n]*环境\s*$")
 OVERLAYS = ("5_", "6_")
 
 
-def default_nl(descs) -> str:
-    """整库的主流行尾，用于给「原本只有一行」的卡兜底。"""
+def upstream_nl(descs) -> str:
+    """上游 desc 的主流行尾。实测 ygopro-database 的 zh-CN 全为 CRLF，零纯 LF。"""
     crlf = sum((d or "").count("\r\n") for d in descs)
     lf = sum((d or "").count("\n") for d in descs) - crlf
-    return "\r\n" if crlf > lf else "\n"
-
-
-def card_nl(desc: str, fallback: str = "\n") -> str:
-    """单张卡自己的行尾——各库 CRLF/LF 混用，必须按卡保留，否则整库会翻一遍。"""
-    d = desc or ""
-    crlf = d.count("\r\n")
-    lf = d.count("\n") - crlf
-    if crlf and crlf >= lf:
-        return "\r\n"
-    if lf:
-        return "\n"
-    return fallback
+    return "\r\n" if crlf >= lf else "\n"
 
 
 def split_desc(desc: str) -> tuple[str, str, str]:
@@ -73,9 +62,9 @@ def content_desc(old_desc: str, new_body: str) -> str:
     return f"{head}{body}{tail}"
 
 
-def rebuild(old_desc: str, new_body: str, fallback_nl: str = "\n") -> str:
-    """把 content_desc 写回时用该卡自己的行尾。"""
-    return content_desc(old_desc, new_body).replace("\n", card_nl(old_desc, fallback_nl))
+def rebuild(old_desc: str, new_body: str, nl: str = "\r\n") -> str:
+    """写回时按上游行尾（CRLF）。各库行尾由 normalize_text.py 先行统一。"""
+    return content_desc(old_desc, new_body).replace("\n", nl)
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -141,6 +130,7 @@ def main() -> int:
             overlays[p.name] = load_ids(p)
 
     cards = load_cards(Path(args.cards))
+    nl = upstream_nl(d for _, d in cards.values())
     changes: list[dict] = []
     stats: list[str] = []
 
@@ -151,7 +141,6 @@ def main() -> int:
             tcols = [r[1] for r in con.execute("PRAGMA table_info(texts)")]
             has_name = "name" in tcols
             rows = list(con.execute("SELECT id, name, desc FROM texts"))
-            dflt = default_nl(r["desc"] for r in rows)
             updated = 0
             missing = 0
             for row in rows:
@@ -161,14 +150,14 @@ def main() -> int:
                     continue
                 new_name = row["name"] or ""
                 old_desc = row["desc"] or ""
-                content = content_desc(old_desc, cards[cid][1])
                 card_name = cards[cid][0]
                 name_changed = has_name and card_name != new_name
-                # 只比内容：卡内行尾混用（如「…。\r\n①：…」结尾又是 \n）不算改动
-                desc_changed = content != norm_nl(old_desc)
+                new_desc = rebuild(old_desc, cards[cid][1], nl)
+                # 逐字比对（含行尾）：卡库行尾由 normalize_text.py 先行统一为上游格式，
+                # 这里若还发现行尾不一致，说明该卡是被手改过，顺手纠正回来
+                desc_changed = new_desc != old_desc
                 if not (name_changed or desc_changed):
                     continue
-                new_desc = content.replace("\n", card_nl(old_desc, dflt))
                 changes.append({
                     "file": target.name, "id": cid,
                     "name_old": new_name, "name_new": card_name,
