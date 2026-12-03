@@ -199,7 +199,8 @@ def main() -> int:
         if not args.dry_run:
             insert_card(target, pool_rows[base], row)
             done += 1
-        print(f"[收录] {cid} {row['name']} → {target.name}（本体 {base}，卡图 {pic}）")
+        print(f"[{'待收录' if args.dry_run else '收录'}] {cid} {row['name']} → {target.name}"
+              f"（本体 {base}，卡图 {pic}）")
     lines = [
         "# 异画收录报告",
         "",
