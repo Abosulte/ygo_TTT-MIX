@@ -39,15 +39,15 @@ def check_counts(n_universe: int, n_alts: int, sanity: dict | None = None) -> No
 
 
 def check_declared(declared: set[Path]) -> None:
-    """TTT-MIX 下的每个 cdb 都必须在 rules 里登记，否则会被当成环境外卡全禁。"""
-    if not declared:
+    """声明过的 cdb 所在目录里，不许有没登记的 cdb——否则它会被当成环境外卡全禁。"""
+    missing: list[Path] = []
+    for folder in {p.parent for p in declared}:
+        missing += sorted({q.resolve() for q in folder.glob("*.cdb")} - declared)
+    if not missing:
         return
-    ttt = sorted(declared)[0].parent
-    undeclared = sorted({p.resolve() for p in ttt.glob("*.cdb")} - declared)
-    if undeclared:
-        names = "\n  ".join(p.name for p in undeclared)
-        sys.exit(f"[错误] 以下 cdb 没登记在 lflist-rules.json（pools 或 aux）：\n  {names}\n"
-                 f"未登记会被当成环境外卡，全部分段禁用")
+    names = "\n  ".join(p.name for p in missing)
+    sys.exit(f"[错误] 以下 cdb 没登记在 lflist-rules.json（pools 或 aux）：\n  {names}\n"
+             f"未登记会被当成环境外卡，全部分段禁用")
 
 
 def open_cdb(path: Path) -> sqlite3.Connection:

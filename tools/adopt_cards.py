@@ -179,6 +179,9 @@ def main() -> int:
         print(f"[跳过] 待收录 {len(adopt)} 张，超过单次上限 {args.max_adopt}；"
               f"本次不写卡池，禁表照常重建", file=sys.stderr)
     writable = [] if over_limit else adopt
+    if over_limit:
+        for item in adopt:
+            item["pic"] = "跳过"
 
     pic_missing: list[str] = []
     done = 0
