@@ -15,8 +15,12 @@ on:
         default: "500"
         required: false
       max_text:
-        description: "单次允许同步的效果文本改动张数上限（超过即只报告不写库）"
+        description: "单次允许同步的卡名/效果文本改动张数上限（超过即只报告不写库）"
         default: "200"
+        required: false
+      max_data:
+        description: "单次允许同步的卡片字段改动张数上限（超过即只报告不写库）"
+        default: "300"
         required: false
       adopt:
         description: "自动收录异画"
@@ -125,7 +129,7 @@ jobs:
       - name: 备份基线
         run: |
           cp TTT-MIX/lflist.conf /tmp/lflist.baseline.conf
-          # 文本同步的守门要拿「改之前」的副本逐字段比对
+          # 卡片同步的守门要拿「改之前」的副本逐字段比对
           mkdir -p /tmp/text-baseline
           cp TTT-MIX/[1-4]_*.cdb /tmp/text-baseline/
 
@@ -136,22 +140,24 @@ jobs:
             --rules tools/lflist-rules.json \
             --report /tmp/normalize.md
 
-      - name: 同步卡名与效果文本
-        # 必须排在「收录异画」之前：异画判定要逐字比 desc
+      - name: 同步卡片字段、卡名与效果文本
+        # 必须排在「收录异画」之前：异画判定要逐字比 desc，且异画复制本体 datas
         run: |
           python tools/sync_text.py \
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --report /tmp/text.md \
-            --max-changes "${{ inputs.max_text || '200' }}"
+            --max-changes "${{ inputs.max_text || '200' }}" \
+            --max-datas "${{ inputs.max_data || '300' }}"
 
-      - name: 文本守门检查
+      - name: 卡片守门检查
         run: |
           python tools/verify_text.py \
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --baseline /tmp/text-baseline \
-            --max-changes "${{ inputs.max_text || '200' }}"
+            --max-changes "${{ inputs.max_text || '200' }}" \
+            --max-datas "${{ inputs.max_data || '300' }}"
 
       - name: 收录异画
         # 非 dispatch 时 inputs 为 null，不能与 false 比较
@@ -214,10 +220,10 @@ jobs:
       - name: 汇总报告
         run: |
           {
-            # 行尾、文本、异画三份报告自带标题，这里只在前面补分隔
+            # 行尾、卡片、异画三份报告自带标题，这里只在前面补分隔
             cat /tmp/normalize.md 2>/dev/null || echo "（行尾统一失败，未生成报告）"
             echo
-            cat /tmp/text.md 2>/dev/null || echo "（文本同步失败，未生成报告）"
+            cat /tmp/text.md 2>/dev/null || echo "（卡片同步失败，未生成报告）"
             echo
             cat /tmp/adopt.md 2>/dev/null || echo "（异画收录跳过）"
             echo
