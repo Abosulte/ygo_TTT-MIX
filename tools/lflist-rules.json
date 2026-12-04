@@ -28,8 +28,8 @@
     "../TTT-MIX/5_Neweffect_TTT.cdb",
     "../TTT-MIX/6_SC_Newtext_TTT.cdb"
   ],
-  "_text_sync说明": "参与「卡名+效果文本」同步的卡池（相对本文件）。5/6 是覆盖层，不在此列——游戏加载时它们会覆盖 1-4 的显示文本，本流程只在报告里提示维护者人工判断。",
-  "text_sync": [
+  "_card_sync说明": "参与「卡片字段+卡名+效果文本」同步的卡池（相对本文件）。datas 整行按上游覆盖，texts 只改 name/desc。5/6 是覆盖层，不在此列——游戏加载时它们会覆盖 1-4 的显示文本，本流程只在报告里提示维护者人工判断。",
+  "card_sync": [
     "../TTT-MIX/1_goat_base_TTT.cdb",
     "../TTT-MIX/2_408_only_TTT.cdb",
     "../TTT-MIX/3_506_only_TTT.cdb",
