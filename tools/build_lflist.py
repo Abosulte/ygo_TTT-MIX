@@ -202,7 +202,6 @@ def main() -> int:
 
         reports.append(
             f"### {title}\n"
-            f"- 全集 {len(universe)} 张（剔除异画 {len(alts)}、衍生物 {len(tokens)} 后 {len(universe) - len(alts) - len(tokens)} 张）\n"
             f"- 卡池 {st['pool']} 张（剔除异画卡和衍生物后 {st['pool'] - st['pool_alts'] - st['pool_tokens']} 张，"
             f"异画卡 {st['pool_alts']} 张，衍生物 {st['pool_tokens']} 张）\n"
             f"- 禁卡 {st['forbidden']}（环境内禁卡 {st['env_forbidden']}，"
@@ -231,8 +230,10 @@ def main() -> int:
     print(summary)
     if args.report:
         with open(args.report, "w", encoding="utf-8", newline="\n") as f:
-            f.write("## 禁限表重建\n\n"
-                    f"全集卡库：`{Path(args.cards).name}`（{len(universe)} 张）\n\n" + summary)
+            f.write(f"## 禁限表重建\n\n"
+                    f"- 全集 `{Path(args.cards).name}` {len(universe)} 张"
+                    f"（剔除异画 {len(alts)}、衍生物 {len(tokens)} 后 "
+                    f"{len(universe) - len(alts) - len(tokens)} 张）\n\n" + summary)
     return 0
 
 

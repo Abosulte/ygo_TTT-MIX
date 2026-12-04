@@ -304,8 +304,10 @@ def main() -> int:
             dest = Path(args.pics) / f"{cid}.jpg"
             if args.dry_run:
                 pic = "已有" if has_pic(dest) else "待下载"
+            elif args.no_fetch_pics:
+                pic = "已有" if has_pic(dest) else "未下载"
             else:
-                pic = "已有" if args.no_fetch_pics else fetch_pic(cid, dest)
+                pic = fetch_pic(cid, dest)
             if pic == "缺失":
                 pic_missing.append(f"- {cid} {row['name']}：卡图下载失败")
         item["pic"] = pic
@@ -358,34 +360,34 @@ def main() -> int:
             "",
         ]
     if adopt:
-        lines += ["## 本次收录", "",
+        lines += ["<details><summary>本次收录明细（%d 张）</summary>" % len(adopt), "",
                   "| 卡号 | 卡名 | 本体 | 目标库 | 卡图状态 |", "|---|---|---|---|---|"]
         for item in adopt:
             lines.append(f"| {item['id']} | {item['row']['name']} | {item['base']} | "
                          f"{item['target'].name} | {item.get('pic', '')} |")
-        lines.append("")
-    if mirror_path:
-        lines += ["## 5 号库镜像", ""]
-        if not mirror_items:
-            lines += [f"> 本轮没有要镜像的异画（卡池里没有 alias 指向 `{mirror_path.name}` 本体的卡）。",
-                      ""]
-        else:
-            lines += [
-                f"> 本体在 5 号库（`{mirror_path.name}`）的异画，每轮都核对一遍镜像：datas 取上游，"
-                "texts 整行复制 5 号库本体的「原效果 / 新效果」对照与 ★ 环境标记，只换 id。"
-                "「池内补齐」是已进池的异画在补历史缺口或修漂移。",
-                "",
-                "| 卡号 | 卡名 | 本体 | 写入目标 | 文本来源 | 触发 | 状态 |",
-                "|---|---|---|---|---|---|---|",
-            ]
-            for item in mirror_items[:60]:
-                lines.append(f"| {item['id']} | {item['row']['name']} | {item['base']} | "
-                             f"{mirror_path.name} | 5 号库本体 {item['base']} | "
-                             f"{item['origin']} | "
-                             f"{mirror_label(item['mirror_state'], args.dry_run)} |")
-            if len(mirror_items) > 60:
-                lines.append(f"| … | | | | | | 共 {len(mirror_items)} 张，已截断 |")
-            lines.append("")
+        lines += ["", "</details>", ""]
+    # 池内补齐每轮全扫，绝大多数轮次全是「已存在一致」，只列真要写的行
+    pending = [i for i in mirror_items if i["mirror_state"] in ("new", "update")]
+    if pending:
+        lines += [
+            "## 5 号库镜像",
+            "",
+            f"> 本体在 5 号库的异画：datas 取上游，texts 整行复制 5 号库本体的"
+            "「原效果 / 新效果」对照与 ★ 环境标记，只换 id。下表只列需要写入的行"
+            f"（另有 {len(mirror_items) - len(pending)} 张已一致）。",
+            "",
+            "<details><summary>待写入镜像（%d 张）</summary>" % len(pending), "",
+            "| 卡号 | 卡名 | 本体 | 写入目标 | 文本来源 | 触发 | 状态 |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for item in pending[:60]:
+            lines.append(f"| {item['id']} | {item['row']['name']} | {item['base']} | "
+                         f"{mirror_path.name} | 5 号库本体 {item['base']} | "
+                         f"{item['origin']} | "
+                         f"{mirror_label(item['mirror_state'], args.dry_run)} |")
+        if len(pending) > 60:
+            lines.append(f"| … | | | | | | 共 {len(pending)} 张，已截断 |")
+        lines += ["", "</details>", ""]
     if six_missing:
         lines += [
             "## ⚠️ 6 号库缺异画（需人工补）",

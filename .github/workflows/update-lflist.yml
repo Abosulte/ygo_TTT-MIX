@@ -220,31 +220,35 @@ jobs:
 
       - name: 汇总报告
         run: |
+          set -euo pipefail
           {
             # 覆盖层命中最要紧，放在最前面，避免维护者只看到长长的 diff 漏掉它
             if [ -s /tmp/overlay.md ]; then
               cat /tmp/overlay.md
               echo
             fi
-            # 行尾、卡片、异画三份报告自带标题，这里只在前面补分隔
-            cat /tmp/normalize.md 2>/dev/null || echo "（行尾统一失败，未生成报告）"
+            # 合并即生效的副作用，紧跟其后说明
+            if git status --porcelain -- tools/lflist-state.json | grep -q .; then
+              echo "> 合并本 PR 会把 \`tools/lflist-state.json\` 的 \`cards_sha\` 一起写入，"
+              echo "> 之后的定时任务才会认为这个上游版本已同步。"
+              echo
+            fi
+            # 四份报告自带标题与摘要；明细表在脚本里已折叠
+            cat /tmp/normalize.md 2>/dev/null || echo "- 行尾统一未生成报告"
             echo
-            cat /tmp/text.md 2>/dev/null || echo "（卡片同步失败，未生成报告）"
+            cat /tmp/text.md 2>/dev/null || echo "- 卡片同步未生成报告"
             echo
-            cat /tmp/adopt.md 2>/dev/null || echo "（异画收录跳过）"
+            cat /tmp/adopt.md 2>/dev/null || echo "- 异画收录跳过"
             echo
             cat /tmp/report.md
             echo
-            echo "## 改动文件"
+            echo "<details><summary>改动文件</summary>"
+            echo
             echo '```'
             git status --porcelain
             echo '```'
             echo
-            # 只有真的写了 state 才提示，否则会误导
-            if git status --porcelain -- tools/lflist-state.json | grep -q .; then
-              echo "> 合并本 PR 会把 \`tools/lflist-state.json\` 的 \`cards_sha\` 一起写入，"
-              echo "> 之后的定时任务才会认为这个上游版本已同步。"
-            fi
+            echo "</details>"
           } > /tmp/pr-body.md
           cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
 

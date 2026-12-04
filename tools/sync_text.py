@@ -86,10 +86,13 @@ def change_kinds(c: dict) -> str:
 
 
 def overlay_hits(planned, overlays) -> list[tuple[dict, str]]:
-    """改动卡里同时出现在 5/6 号库的，连所在库名一起返回。"""
-    return [(c, "、".join(n for n, ids in overlays.items() if c["id"] in ids))
-            for i in planned for c in i["changes"]
-            if any(c["id"] in ids for ids in overlays.values())]
+    """改动卡里同时出现在 5/6 号库的，按卡号去重后返回（同一张卡可能在多个池里各改一次）。"""
+    hits: dict[int, tuple[dict, str]] = {}
+    for c in (c for i in planned for c in i["changes"]):
+        where = "、".join(n for n, ids in overlays.items() if c["id"] in ids)
+        if where and c["id"] not in hits:
+            hits[c["id"]] = (c, where)
+    return list(hits.values())
 
 
 def overlay_note(planned, overlays) -> str:
@@ -212,7 +215,7 @@ def apply(planned) -> None:
             con.close()
 
 
-def render(planned, overlays, dry, over_text, over_data, max_text, max_data,
+def render(planned, dry, over_text, over_data, max_text, max_data,
            cards_n, src) -> str:
     done = "待改" if (dry or over_text or over_data) else "已改"
     t_ids, d_ids, t_rec, d_rec = summarize(planned)
@@ -221,11 +224,17 @@ def render(planned, overlays, dry, over_text, over_data, max_text, max_data,
     for i in planned:
         t = sum(1 for c in i["changes"] if text_changed(c))
         d = sum(1 for c in i["changes"] if c["data_diffs"])
-        lines.append(f"- {i['target'].name}：文本{done} {t} 张、字段{done} {d} 张、"
-                     f"上游查无保持原样 {i['missing']} 张")
-    lines.append(f"- 合计{done} **{len(t_ids | d_ids)} 张卡**"
-                 f"（文本 {len(t_ids)}、字段 {len(d_ids)}；库内记录 {t_rec + d_rec} 条；"
-                 f"单次上限 文本 {max_text} / 字段 {max_data}）")
+        if t or d:
+            lines.append(f"- {i['target'].name}：文本{done} {t} 张、字段{done} {d} 张")
+    if not (t_ids or d_ids):
+        lines.append("- 各卡池均已与上游一致，无改动")
+    missing = sum(i["missing"] for i in planned)
+    if missing:
+        lines.append(f"- 上游查无此码（自定义卡）保持原样 {missing} 条")
+    if t_ids or d_ids:
+        lines.append(f"- 合计{done} **{len(t_ids | d_ids)} 张卡**"
+                     f"（文本 {len(t_ids)}、字段 {len(d_ids)}；库内记录 {t_rec + d_rec} 条；"
+                     f"单次上限 文本 {max_text} / 字段 {max_data}）")
     lines.append("")
 
     if over_text or over_data:
@@ -251,14 +260,15 @@ def render(planned, overlays, dry, over_text, over_data, max_text, max_data,
                              f"{d['old']} → {d['new']}")
             lines.append("")
 
-        lines += ["| 卡号 | 卡名 | 卡池 | 字段 | 改前 → 改后 |", "|---|---|---|---|---|"]
+        lines += ["<details><summary>逐行字段对照（%d 行）</summary>" % len(data_rows), "",
+                  "| 卡号 | 卡名 | 卡池 | 字段 | 改前 → 改后 |", "|---|---|---|---|---|"]
         for c, d in data_rows[:80]:
             flag = "⚠️ " if d["col"] in STAT_FIELDS else ""
             lines.append(f"| {c['id']} | {c['name_new']} | {c['file']} | "
                          f"{flag}`{d['col']}` | {d['old']} → {d['new']} |")
         if len(data_rows) > 80:
             lines.append(f"| … | | | | 共 {len(data_rows)} 行，已截断 |")
-        lines.append("")
+        lines += ["", "</details>", ""]
 
     text_changes = [c for i in planned for c in i["changes"] if text_changed(c)]
     if text_changes:
@@ -268,7 +278,7 @@ def render(planned, overlays, dry, over_text, over_data, max_text, max_data,
             lines.append(f"| {c['id']} | {c['name_new']} | {c['file']} | "
                          f"{'改' if c['name_new'] != c['name_old'] else '—'} | "
                          f"{'改' if c['desc_new'] != c['desc_old'] else '—'} |")
-        lines.append("")
+        lines += ["", f"<details><summary>逐卡 diff（{len(text_changes)} 张）</summary>", ""]
         for c in text_changes:
             lines += [f"#### {c['id']} {c['name_new']}（{c['file']}）", ""]
             if c["name_new"] != c["name_old"]:
@@ -276,16 +286,7 @@ def render(planned, overlays, dry, over_text, over_data, max_text, max_data,
             if c["desc_new"] != c["desc_old"]:
                 lines += ["", "```diff"] + diff_block(c["desc_old"], c["desc_new"]) + ["```"]
             lines.append("")
-
-    hit = overlay_hits(planned, overlays)
-    if hit:
-        lines += ["### ⚠️ 以下改动卡同时出现在覆盖层，请判断是否同步对照库", "",
-                  "> 5/6 号库不会被本流程修改；若是效果变更、简中先行文本或卡片字段变更，"
-                  "需要人工确认是否更新对照库。", "",
-                  "| 卡号 | 卡名 | 出现在 | 本次改动 |", "|---|---|---|---|"]
-        for c, where in hit:
-            lines.append(f"| {c['id']} | {c['name_new']} | {where} | {change_kinds(c)} |")
-        lines.append("")
+        lines += ["</details>", ""]
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -325,14 +326,17 @@ def main() -> int:
     if not args.dry_run and not (over_text or over_data):
         apply(planned)
 
-    text = render(planned, overlays, args.dry_run, over_text, over_data,
+    text = render(planned, args.dry_run, over_text, over_data,
                   args.max_changes, args.max_datas, len(cards), Path(args.cards).name)
+    note = overlay_note(planned, overlays)
+    if args.overlay_report:
+        # 单独成文件贴到 PR 最前面；正文不再重复同一张表
+        Path(args.overlay_report).write_text(note, encoding="utf-8", newline="\n")
+    elif note:
+        text = note + "\n" + text
     print(text)
     if args.report:
         Path(args.report).write_text(text, encoding="utf-8", newline="\n")
-    if args.overlay_report:
-        Path(args.overlay_report).write_text(overlay_note(planned, overlays),
-                                             encoding="utf-8", newline="\n")
 
     if over_text or over_data:
         print(f"[中止] 文本 {len(t_ids)} 张（上限 {args.max_changes}）、"
