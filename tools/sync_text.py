@@ -21,6 +21,8 @@ from pathlib import Path
 
 AI_PREFIX = "【AI专用卡】"
 MARK_RE = re.compile(r"\n*★[^\n]*环境\s*$")
+# 标记不在末尾（如有人手工追加了一行）时 split_desc 认不出它，这里留一份宽松匹配给守门用
+MARK_ANY = re.compile(r"★[^\n]*?环境")
 OVERLAYS = ("5_", "6_")
 
 # 会改变对局强度的字段：变化多为源数，报告里单独告警
