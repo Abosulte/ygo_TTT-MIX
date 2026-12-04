@@ -1,6 +1,6 @@
 {
   "upstream": "mycard/ygopro-database",
-  "cards_sha": "4bfaf52082315a49bf8773ede22495df51b577cb",
+  "cards_sha": "136552ed8c459eb97d2ff60f3407c0eef0361cba",
   "lflist_sha256": "65e8dbd55a69ecf80804526dad9866e8c54eb1ba0273f4a377b76fae0582ed26",
-  "generated_at": "2026-12-03T10:43:32Z"
+  "generated_at": "2026-12-04T19:11:13Z"
 }
