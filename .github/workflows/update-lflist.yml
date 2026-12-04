@@ -147,6 +147,7 @@ jobs:
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --report /tmp/text.md \
+            --overlay-report /tmp/overlay.md \
             --max-changes "${{ inputs.max_text || '200' }}" \
             --max-datas "${{ inputs.max_data || '300' }}"
 
@@ -220,6 +221,11 @@ jobs:
       - name: 汇总报告
         run: |
           {
+            # 覆盖层命中最要紧，放在最前面，避免维护者只看到长长的 diff 漏掉它
+            if [ -s /tmp/overlay.md ]; then
+              cat /tmp/overlay.md
+              echo
+            fi
             # 行尾、卡片、异画三份报告自带标题，这里只在前面补分隔
             cat /tmp/normalize.md 2>/dev/null || echo "（行尾统一失败，未生成报告）"
             echo

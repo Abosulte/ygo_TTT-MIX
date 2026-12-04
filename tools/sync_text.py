@@ -77,6 +77,36 @@ def summarize(planned):
     return t_ids, d_ids, t_rec, d_rec
 
 
+def change_kinds(c: dict) -> str:
+    """这次改了什么：卡名 / 效果文本 / 卡片字段。"""
+    return "、".join(x for x, f in (
+        ("卡名", c["name_new"] != c["name_old"]),
+        ("效果文本", c["desc_new"] != c["desc_old"]),
+        ("卡片字段", bool(c["data_diffs"]))) if f)
+
+
+def overlay_hits(planned, overlays) -> list[tuple[dict, str]]:
+    """改动卡里同时出现在 5/6 号库的，连所在库名一起返回。"""
+    return [(c, "、".join(n for n, ids in overlays.items() if c["id"] in ids))
+            for i in planned for c in i["changes"]
+            if any(c["id"] in ids for ids in overlays.values())]
+
+
+def overlay_note(planned, overlays) -> str:
+    """贴在 PR 正文最前面的醒目汇总；没有命中就返回空串。"""
+    hit = overlay_hits(planned, overlays)
+    if not hit:
+        return ""
+    lines = ["## ⚠️ 覆盖层待人工审核", "",
+             f"本次同步有 **{len(hit)} 张卡**同时出现在 5/6 号覆盖层。"
+             "本步骤**不会修改这两个库的文本**，请人工判断是否同步对照库"
+             "（源数改效果 → `5_Neweffect`；简中先行 → `6_SC_Newtext`）。", "",
+             "| 卡号 | 卡名 | 覆盖层 | 本次改动 |", "|---|---|---|---|"]
+    lines += [f"| {c['id']} | {c['name_new']} | {where} | {change_kinds(c)} |"
+              for c, where in hit]
+    return "\n".join(lines) + "\n"
+
+
 def data_cols(con: sqlite3.Connection) -> list[str]:
     return [r[1] for r in con.execute("PRAGMA table_info(datas)") if r[1] != "id"]
 
@@ -247,20 +277,14 @@ def render(planned, overlays, dry, over_text, over_data, max_text, max_data,
                 lines += ["", "```diff"] + diff_block(c["desc_old"], c["desc_new"]) + ["```"]
             lines.append("")
 
-    hit = [c for i in planned for c in i["changes"]
-           if any(c["id"] in ids for ids in overlays.values())]
+    hit = overlay_hits(planned, overlays)
     if hit:
         lines += ["### ⚠️ 以下改动卡同时出现在覆盖层，请判断是否同步对照库", "",
                   "> 5/6 号库不会被本流程修改；若是效果变更、简中先行文本或卡片字段变更，"
                   "需要人工确认是否更新对照库。", "",
                   "| 卡号 | 卡名 | 出现在 | 本次改动 |", "|---|---|---|---|"]
-        for c in hit:
-            where = "、".join(n for n, ids in overlays.items() if c["id"] in ids)
-            what = "、".join(x for x, f in (
-                ("卡名", c["name_new"] != c["name_old"]),
-                ("效果文本", c["desc_new"] != c["desc_old"]),
-                ("卡片字段", bool(c["data_diffs"]))) if f)
-            lines.append(f"| {c['id']} | {c['name_new']} | {where} | {what} |")
+        for c, where in hit:
+            lines.append(f"| {c['id']} | {c['name_new']} | {where} | {change_kinds(c)} |")
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
@@ -271,6 +295,8 @@ def main() -> int:
     ap.add_argument("--cards", required=True, help="上游 cards.cdb")
     ap.add_argument("--rules", required=True, help="tools/lflist-rules.json")
     ap.add_argument("--report")
+    ap.add_argument("--overlay-report",
+                    help="另存一份「覆盖层待人工审核」汇总，贴到 PR 正文最前面")
     ap.add_argument("--max-changes", type=int, default=200,
                     help="单次允许改动的文本张数上限，超过则整批不写库")
     ap.add_argument("--max-datas", type=int, default=300,
@@ -304,6 +330,9 @@ def main() -> int:
     print(text)
     if args.report:
         Path(args.report).write_text(text, encoding="utf-8", newline="\n")
+    if args.overlay_report:
+        Path(args.overlay_report).write_text(overlay_note(planned, overlays),
+                                             encoding="utf-8", newline="\n")
 
     if over_text or over_data:
         print(f"[中止] 文本 {len(t_ids)} 张（上限 {args.max_changes}）、"
