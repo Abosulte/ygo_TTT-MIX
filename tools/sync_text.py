@@ -68,6 +68,15 @@ def text_changed(c: dict) -> bool:
     return c["name_new"] != c["name_old"] or c["desc_new"] != c["desc_old"]
 
 
+def summarize(planned):
+    """按卡号去重统计，同时给出库内记录数（同一张卡可能在多个池里各改一次）。"""
+    t_ids = {c["id"] for i in planned for c in i["changes"] if text_changed(c)}
+    d_ids = {c["id"] for i in planned for c in i["changes"] if c["data_diffs"]}
+    t_rec = sum(1 for i in planned for c in i["changes"] if text_changed(c))
+    d_rec = sum(1 for i in planned for c in i["changes"] if c["data_diffs"])
+    return t_ids, d_ids, t_rec, d_rec
+
+
 def data_cols(con: sqlite3.Connection) -> list[str]:
     return [r[1] for r in con.execute("PRAGMA table_info(datas)") if r[1] != "id"]
 
@@ -173,11 +182,10 @@ def apply(planned) -> None:
             con.close()
 
 
-def render(planned, overlays, total, dry, over_text, over_data, max_text, max_data,
+def render(planned, overlays, dry, over_text, over_data, max_text, max_data,
            cards_n, src) -> str:
     done = "待改" if (dry or over_text or over_data) else "已改"
-    text_n = sum(1 for i in planned for c in i["changes"] if text_changed(c))
-    data_n = sum(1 for i in planned for c in i["changes"] if c["data_diffs"])
+    t_ids, d_ids, t_rec, d_rec = summarize(planned)
     lines = ["## 卡片同步（字段 / 卡名 / 效果文本）", "",
              f"- 上游卡库 {cards_n} 张，来源 `{src}`"]
     for i in planned:
@@ -185,7 +193,8 @@ def render(planned, overlays, total, dry, over_text, over_data, max_text, max_da
         d = sum(1 for c in i["changes"] if c["data_diffs"])
         lines.append(f"- {i['target'].name}：文本{done} {t} 张、字段{done} {d} 张、"
                      f"上游查无保持原样 {i['missing']} 张")
-    lines.append(f"- 合计{done} **{total} 张**（文本 {text_n}、字段 {data_n}；"
+    lines.append(f"- 合计{done} **{len(t_ids | d_ids)} 张卡**"
+                 f"（文本 {len(t_ids)}、字段 {len(d_ids)}；库内记录 {t_rec + d_rec} 条；"
                  f"单次上限 文本 {max_text} / 字段 {max_data}）")
     lines.append("")
 
@@ -283,24 +292,22 @@ def main() -> int:
 
     cols, cards = load_cards(Path(args.cards))
     planned = plan(targets, cols, cards)
-    total = sum(len(i["changes"]) for i in planned)
-    text_n = sum(1 for i in planned for c in i["changes"] if text_changed(c))
-    data_n = sum(1 for i in planned for c in i["changes"] if c["data_diffs"])
-    over_text = text_n > args.max_changes
-    over_data = data_n > args.max_datas
+    t_ids, d_ids, _, _ = summarize(planned)
+    over_text = len(t_ids) > args.max_changes
+    over_data = len(d_ids) > args.max_datas
 
     if not args.dry_run and not (over_text or over_data):
         apply(planned)
 
-    text = render(planned, overlays, total, args.dry_run, over_text, over_data,
+    text = render(planned, overlays, args.dry_run, over_text, over_data,
                   args.max_changes, args.max_datas, len(cards), Path(args.cards).name)
     print(text)
     if args.report:
         Path(args.report).write_text(text, encoding="utf-8", newline="\n")
 
     if over_text or over_data:
-        print(f"[中止] 文本 {text_n} 张（上限 {args.max_changes}）、"
-              f"字段 {data_n} 张（上限 {args.max_datas}），未写库", file=sys.stderr)
+        print(f"[中止] 文本 {len(t_ids)} 张（上限 {args.max_changes}）、"
+              f"字段 {len(d_ids)} 张（上限 {args.max_datas}），未写库", file=sys.stderr)
         return 1
     return 0
 

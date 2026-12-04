@@ -3,11 +3,11 @@
 """卡片同步守门：与上游 cards.cdb、改动前副本逐字段比对，任一项不过就 exit 1。
 
 1. datas 必须等于上游（上游查无的卡保持基线原样）；
-2. texts 卡号集合不变、str1~16 零改动；
+2. datas 与 texts 的卡号集合必须一致，texts 集合不变、str1~16 零改动；
 3. 每张卡 desc 的头部装饰与尾部环境标记逐字保留；
 4. 上游有这张卡时 name 与正文必须等于上游，上游查无时不得改动；
 5. 所有登记的卡库 desc 必须是纯 CRLF；
-6. 文本与字段的改动张数分别不超过上限。
+6. 文本与字段的改动张数（按卡号去重）分别不超过上限。
 """
 from __future__ import annotations
 
@@ -57,8 +57,8 @@ def main() -> int:
     up_cols, cards = load_cards(Path(args.cards))
     up_pos = {c: i for i, c in enumerate(up_cols)}
     errors: list[str] = []
-    text_changed = 0
-    data_changed = 0
+    text_ids: set[int] = set()
+    data_ids: set[int] = set()
 
     for target in targets:
         base = base_dir / target.name
@@ -97,6 +97,11 @@ def main() -> int:
             i_name, i_desc = tcols.index("name"), tcols.index("desc")
             str_cols = [i for i, c in enumerate(tcols) if c.startswith("str")]
 
+            if set(new_data) != set(new_texts):
+                errors.append(f"{target.name}：datas 与 texts 卡号集合不一致"
+                              f"（仅 datas {len(set(new_data) - set(new_texts))} 张、"
+                              f"仅 texts {len(set(new_texts) - set(new_data))} 张）")
+
             for cid, old_row in old_texts.items():
                 new_row = new_texts[cid]
                 if any(old_row[i] != new_row[i] for i in str_cols):
@@ -106,7 +111,7 @@ def main() -> int:
                 old_d, new_d = old_data.get(cid), new_data.get(cid)
                 if old_d is not None and new_d is not None:
                     if any(new_d[di[c]] != old_d[di[c]] for c in data_cols):
-                        data_changed += 1
+                        data_ids.add(cid)
                     if cid not in cards:
                         if new_d != old_d:
                             errors.append(f"{target.name} {cid}：上游查无此卡却被改动字段")
@@ -120,7 +125,7 @@ def main() -> int:
                 old_name, old_desc = old_row[i_name] or "", old_row[i_desc] or ""
                 new_name, new_desc = new_row[i_name] or "", new_row[i_desc] or ""
                 if (old_name, norm_nl(old_desc)) != (new_name, norm_nl(new_desc)):
-                    text_changed += 1
+                    text_ids.add(cid)
 
                 head_o, _, tail_o = split_desc(old_desc)
                 head_n, body_n, tail_n = split_desc(new_desc)
@@ -157,10 +162,10 @@ def main() -> int:
         if bad:
             errors.append(f"{p.name}：{len(bad)} 张 desc 不是纯 CRLF（如 {bad[:5]}）")
 
-    if text_changed > args.max_changes:
-        errors.append(f"文本改动 {text_changed} 张，超过单次上限 {args.max_changes}")
-    if data_changed > args.max_datas:
-        errors.append(f"字段改动 {data_changed} 张，超过单次上限 {args.max_datas}")
+    if len(text_ids) > args.max_changes:
+        errors.append(f"文本改动 {len(text_ids)} 张，超过单次上限 {args.max_changes}")
+    if len(data_ids) > args.max_datas:
+        errors.append(f"字段改动 {len(data_ids)} 张，超过单次上限 {args.max_datas}")
 
     if errors:
         print("[错误] 卡片守门未通过：", file=sys.stderr)
@@ -170,7 +175,7 @@ def main() -> int:
             print(f"  …共 {len(errors)} 条", file=sys.stderr)
         return 1
 
-    print(f"[ok] 卡片守门通过：文本改动 {text_changed} 张、字段改动 {data_changed} 张；"
+    print(f"[ok] 卡片守门通过：文本改动 {len(text_ids)} 张、字段改动 {len(data_ids)} 张；"
           f"str 零改动、标记与行尾合规")
     return 0
 
