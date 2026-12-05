@@ -26,6 +26,9 @@ MARK_RE = re.compile(r"\n*★[^\n]*环境\s*$")
 # 标记不在末尾（如有人手工追加了一行）时 split_desc 认不出它，这里留一份宽松匹配给守门用
 MARK_ANY = re.compile(r"★[^\n]*?环境")
 OVERLAYS = ("5_", "6_")
+# PR 正文的长度上限：字段对照与逐卡 diff 各自留一个口子，超出的落到 --detail-report
+DATA_ROWS_MAX = 80
+DIFF_LINES_MAX = 60
 
 # 会改变对局强度的字段：变化多为源数，报告里单独告警
 STAT_FIELDS = {"type", "atk", "def", "level", "race", "attribute"}
@@ -141,7 +144,7 @@ def load_ids(path: Path) -> set[int]:
         con.close()
 
 
-def diff_block(old: str, new: str) -> list[str]:
+def diff_block(old: str, new: str, limit: int | None = 60) -> list[str]:
     """改前/改后逐行差异。只留增删与上下文行，不带 diff 的文件头与行号。"""
     if old == new:
         return []
@@ -150,8 +153,8 @@ def diff_block(old: str, new: str) -> list[str]:
     body = lines[2:]
     if sum(1 for x in body if x.startswith("@@")) == 1:
         body = [x for x in body if not x.startswith("@@")]
-    if len(body) > 60:
-        body = body[:60] + [f"…（diff 共 {len(body)} 行，已截断）"]
+    if limit is not None and len(body) > limit:
+        body = body[:limit] + [f"…（diff 共 {len(body)} 行，已截断）"]
     return body
 
 
@@ -267,12 +270,12 @@ def render(planned, dry, over_text, over_data, max_text, max_data,
 
         lines += [f"#### 逐行对照（{len(data_rows)} 行）", "",
                   "| 卡号 | 卡名 | 卡池 | 字段 | 改前 → 改后 |", "|---|---|---|---|---|"]
-        for c, d in data_rows[:80]:
+        for c, d in data_rows[:DATA_ROWS_MAX]:
             flag = "⚠️ " if d["col"] in STAT_FIELDS else ""
             lines.append(f"| {c['id']} | {c['name_new']} | {c['file']} | "
                          f"{flag}`{d['col']}` | {d['old']} → {d['new']} |")
-        if len(data_rows) > 80:
-            lines.append(f"| … | | | | 共 {len(data_rows)} 行，已截断 |")
+        if len(data_rows) > DATA_ROWS_MAX:
+            lines.append(f"| … | | | | 共 {len(data_rows)} 行，已截断（完整表见运行 Artifact） |")
         lines.append("")
 
     text_changes = [c for i in planned for c in i["changes"] if text_changed(c)]
@@ -295,6 +298,45 @@ def render(planned, dry, over_text, over_data, max_text, max_data,
     return "\n".join(lines).rstrip() + "\n"
 
 
+def data_rows_of(planned) -> list[tuple[dict, dict]]:
+    return [(c, d) for i in planned for c in i["changes"] for d in c["data_diffs"]]
+
+
+def text_changes_of(planned) -> list[dict]:
+    return [c for i in planned for c in i["changes"] if text_changed(c)]
+
+
+def needs_detail(planned) -> bool:
+    """正文里是否真有被截断的明细——没有就不写 detail 文件，免得 Artifact 里全是空表。"""
+    if len(data_rows_of(planned)) > DATA_ROWS_MAX:
+        return True
+    return any(c["desc_new"] != c["desc_old"]
+               and len(diff_block(c["desc_old"], c["desc_new"], None)) > DIFF_LINES_MAX
+               for c in text_changes_of(planned))
+
+
+def detail_report(planned) -> str:
+    """全量明细：正文里被截断的两处（字段逐行对照、逐卡 diff）在这里一行不砍。"""
+    data_rows = data_rows_of(planned)
+    text_changes = text_changes_of(planned)
+    lines = ["## 卡片同步：全量明细", ""]
+    if data_rows:
+        lines += [f"### 卡片字段逐行对照（全量 {len(data_rows)} 行）", "",
+                  "| 卡号 | 卡名 | 卡池 | 字段 | 改前 → 改后 |", "|---|---|---|---|---|"]
+        lines += [f"| {c['id']} | {c['name_new']} | {c['file']} | `{d['col']}` | "
+                  f"{d['old']} → {d['new']} |" for c, d in data_rows]
+        lines.append("")
+    if text_changes:
+        lines += [f"### 逐卡文本 diff（全量 {len(text_changes)} 张）", ""]
+        for c in text_changes:
+            lines += [f"**{c['id']} {c['name_new']}**（`{c['file']}`）", ""]
+            if c["name_new"] != c["name_old"]:
+                lines += [f"- 卡名：`{c['name_old']}` → `{c['name_new']}`", ""]
+            if c["desc_new"] != c["desc_old"]:
+                lines += ["```diff"] + diff_block(c["desc_old"], c["desc_new"], None) + ["```", ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="同步上游卡片字段、卡名与效果文本到环境卡池")
     ap.add_argument("--cards", required=True, help="上游 cards.cdb")
@@ -302,6 +344,8 @@ def main() -> int:
     ap.add_argument("--report")
     ap.add_argument("--manual-report",
                     help="另存一份「需人工处理」小节，由工作流与其他待办合并到 PR 正文最前面")
+    ap.add_argument("--detail-report",
+                    help="正文明细被截断时，把全量字段对照与逐卡 diff 另存到这里（Artifact 用）")
     ap.add_argument("--max-changes", type=int, default=200,
                     help="单次允许改动的文本张数上限，超过则整批不写库")
     ap.add_argument("--max-datas", type=int, default=300,
@@ -342,6 +386,10 @@ def main() -> int:
     print(text)
     if args.report:
         Path(args.report).write_text(text, encoding="utf-8", newline="\n")
+    # 只在正文真被截断时写，避免每轮都产出一份与正文相同的 Artifact
+    if args.detail_report and needs_detail(planned):
+        Path(args.detail_report).write_text(detail_report(planned),
+                                            encoding="utf-8", newline="\n")
 
     if over_text or over_data:
         print(f"[中止] 文本 {len(t_ids)} 张（上限 {args.max_changes}）、"

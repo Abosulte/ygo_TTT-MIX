@@ -11,8 +11,9 @@
 写库时 datas 取自 cards.cdb，texts 取自目标库里那张本体（连环境标记一起复制）。
 
 5 号库（源数对照）是唯一会被写入的覆盖层：只要异画的本体在 5 号库，就镜像一份过去，
-texts 整行复制 5 号库那张本体（含「原效果 / 新效果」对照与 ★ 环境标记），只换 id，
-datas 仍取上游。两处触发——本次新收录的异画，以及池内已有异画每轮补齐一次（修漂移）。
+**datas 与 texts 都整行复制 5 号库那张本体**，只换 id（alias 例外，见 mirror_values）。
+不掺上游 datas——上游随时可能改 setcode/ot/素质，掺进来就会出现「新数据 + 老效果对照」
+的自相矛盾行。两处触发——本次新收录的异画，以及池内已有异画每轮补齐一次（修漂移）。
 4 号、6 号库一行都不写；本体在 6 号库却缺异画行的，进 PR 顶部的「需人工处理」待办。
 """
 from __future__ import annotations
@@ -122,29 +123,57 @@ def fetch_pic(cid: int, dest: Path) -> str:
     return "缺失"
 
 
+def write_row(con: sqlite3.Connection, dcols: list[str], tcols: list[str],
+              datas: list, texts: list) -> None:
+    """整行写 datas + texts（两表都用 OR REPLACE，等价于覆盖这一张卡）。"""
+    con.execute(
+        f"INSERT OR REPLACE INTO datas ({','.join(dcols)}) VALUES ({','.join('?' * len(dcols))})",
+        datas,
+    )
+    con.execute(
+        f"INSERT OR REPLACE INTO texts ({','.join(tcols)}) VALUES ({','.join('?' * len(tcols))})",
+        texts,
+    )
+    con.commit()
+    ok = con.execute("PRAGMA integrity_check").fetchone()[0]
+    if ok != "ok":
+        raise RuntimeError(f"integrity_check 失败: {ok}")
+
+
+def mirror_values(base_row: sqlite3.Row, cid: int, alias: int,
+                  dcols: list[str], tcols: list[str]) -> tuple[list, list]:
+    """5 号库镜像行的期望值：datas 与 texts 都整行复制 5 号库本体，只换 id。
+
+    `alias` 是唯一的例外：它属于身份列，必须留异画自己的指向（= 本体卡号）。
+    照抄本体的 alias（0）会让客户端把这张异画当成独立卡——`Card.RealId` 返回自身、
+    脚本按自身卡号找不到、禁表也查不到本体，卡直接变哑巴。
+    """
+    datas = []
+    for c in dcols:
+        if c == "id":
+            datas.append(cid)
+        elif c == "alias":
+            datas.append(alias)
+        else:
+            datas.append(base_row[c] if c in base_row.keys() else None)
+    texts = [cid if c == "id" else base_row[c] for c in tcols]
+    return datas, texts
+
+
 def insert_card(target: Path, base_row: sqlite3.Row, card_row: sqlite3.Row) -> None:
+    """收录进环境卡池：datas 取上游那行，texts 整行复制目标库里本体那行（只换 id）。"""
     con = connect(target)
     try:
         dcols = [r[1] for r in con.execute("PRAGMA table_info(datas)")]
         tcols = [r[1] for r in con.execute("PRAGMA table_info(texts)")]
-        con.execute(
-            f"INSERT OR REPLACE INTO datas ({','.join(dcols)}) VALUES ({','.join('?' * len(dcols))})",
-            [card_row[c] if c in card_row.keys() else None for c in dcols],
-        )
         base = con.execute(f"SELECT {','.join(tcols)} FROM texts WHERE id=?",
                            (base_row["id"],)).fetchone()
         if base is None:
             raise RuntimeError(f"{target.name} 中缺少本体 {base_row['id']} 的文本")
         tvals = list(base)
         tvals[tcols.index("id")] = card_row["id"]
-        con.execute(
-            f"INSERT OR REPLACE INTO texts ({','.join(tcols)}) VALUES ({','.join('?' * len(tcols))})",
-            tvals,
-        )
-        con.commit()
-        ok = con.execute("PRAGMA integrity_check").fetchone()[0]
-        if ok != "ok":
-            raise RuntimeError(f"{target.name} integrity_check 失败: {ok}")
+        write_row(con, dcols, tcols,
+                  [card_row[c] if c in card_row.keys() else None for c in dcols], tvals)
     except Exception:
         con.rollback()
         raise
@@ -152,23 +181,34 @@ def insert_card(target: Path, base_row: sqlite3.Row, card_row: sqlite3.Row) -> N
         con.close()
 
 
-def mirror_status(target: Path, base_row: sqlite3.Row, card_row: sqlite3.Row) -> str:
+def insert_mirror(target: Path, base_row: sqlite3.Row, cid: int, alias: int) -> None:
+    """镜像进 5 号库：datas 与 texts 都整行复制该库本体（见 mirror_values）。"""
+    con = connect(target)
+    try:
+        dcols = [r[1] for r in con.execute("PRAGMA table_info(datas)")]
+        tcols = [r[1] for r in con.execute("PRAGMA table_info(texts)")]
+        datas, texts = mirror_values(base_row, cid, alias, dcols, tcols)
+        write_row(con, dcols, tcols, datas, texts)
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def mirror_status(target: Path, base_row: sqlite3.Row, cid: int, alias: int) -> str:
     """5 号库里这张异画与期望行的关系：new / same（已完全一致）/ update（有差异）。"""
     con = connect(target)
     try:
         dcols = [r[1] for r in con.execute("PRAGMA table_info(datas)")]
         tcols = [r[1] for r in con.execute("PRAGMA table_info(texts)")]
-        base = con.execute(f"SELECT {','.join(tcols)} FROM texts WHERE id=?",
-                           (base_row["id"],)).fetchone()
-        if base is None:
+        if con.execute("SELECT 1 FROM texts WHERE id=?", (base_row["id"],)).fetchone() is None:
             raise RuntimeError(f"{target.name} 中缺少本体 {base_row['id']} 的文本")
-        want_texts = list(base)
-        want_texts[tcols.index("id")] = card_row["id"]
-        want_datas = [card_row[c] if c in card_row.keys() else None for c in dcols]
+        want_datas, want_texts = mirror_values(base_row, cid, alias, dcols, tcols)
         cur_datas = con.execute(f"SELECT {','.join(dcols)} FROM datas WHERE id=?",
-                                (card_row["id"],)).fetchone()
+                                (cid,)).fetchone()
         cur_texts = con.execute(f"SELECT {','.join(tcols)} FROM texts WHERE id=?",
-                                (card_row["id"],)).fetchone()
+                                (cid,)).fetchone()
     finally:
         con.close()
     if cur_datas is None and cur_texts is None:
@@ -191,6 +231,8 @@ def main() -> int:
     ap.add_argument("--report")
     ap.add_argument("--manual-report",
                     help="另存「需人工处理」小节（6 号库缺异画行），由工作流合并到 PR 最前面")
+    ap.add_argument("--detail-report",
+                    help="待写镜像超过正文上限时，把全量表另存到这里（工作流当 Artifact 上传）")
     args = ap.parse_args()
 
     rules_path = Path(args.rules).resolve()
@@ -267,8 +309,10 @@ def main() -> int:
     for item in adopt:
         if "mirror" not in item:
             continue
+        item["alias"] = int(item["row"]["alias"] or 0) or item["base"]
         item["mirror_state"] = ("skip" if over_limit else
-                                mirror_status(item["mirror"], item["mirror_base"], item["row"]))
+                                mirror_status(item["mirror"], item["mirror_base"],
+                                              item["id"], item["alias"]))
         item["origin"] = "本次收录"
         mirror_items.append(item)
     if mirror_path:
@@ -278,12 +322,13 @@ def main() -> int:
             if not base or base not in mirror_rows or not same_stats(pool_rows[cid],
                                                                      mirror_rows[base]):
                 continue
-            # datas 用池内那行：sync_text 已把它对齐上游，且 alias 与上面的判定同源
+            # row 只用来取卡名/alias 与做 same_stats；镜像行本身的字段全取 5 号库本体
             src_row = pool_rows[cid]
             mirror_items.append({
                 "id": cid, "row": src_row, "base": base, "origin": "池内补齐",
+                "alias": base,
                 "mirror": mirror_path, "mirror_base": mirror_rows[base],
-                "mirror_state": mirror_status(mirror_path, mirror_rows[base], src_row),
+                "mirror_state": mirror_status(mirror_path, mirror_rows[base], cid, base),
             })
 
     # 6 号库（简中先行）只提示不写：本体在里面却缺异画行的，交人工补
@@ -323,9 +368,9 @@ def main() -> int:
         if item["mirror_state"] in ("same", "skip"):
             continue
         if not args.dry_run:
-            insert_card(item["mirror"], item["mirror_base"], item["row"])
+            insert_mirror(item["mirror"], item["mirror_base"], item["id"], item["alias"])
         print(f"[{'镜像待写' if args.dry_run else '镜像'}] {item['id']} {item['row']['name']} → "
-              f"{item['mirror'].name}（{item['origin']}，文本取 5 号库本体 {item['base']}）")
+              f"{item['mirror'].name}（{item['origin']}，整行取 5 号库本体 {item['base']}）")
 
     # 报告里待处理的排前面，截断时不会把要看的那几行截掉
     mirror_items.sort(key=lambda i: (i["mirror_state"] == "same", i["id"]))
@@ -371,22 +416,24 @@ def main() -> int:
         lines.append("")
     # 池内补齐每轮全扫，绝大多数轮次全是「已存在一致」，只列真要写的行
     pending = [i for i in mirror_items if i["mirror_state"] in ("new", "update")]
+
+    def mirror_table(items: list[dict]) -> list[str]:
+        return [f"| {i['id']} | {i['row']['name']} | {i['base']} | {i['origin']} | "
+                f"{mirror_label(i['mirror_state'], args.dry_run)} |" for i in items]
+
     if pending:
         lines += [
             f"### 5 号库镜像（{len(pending)} 张待写入）",
             "",
-            f"> 本体在 5 号库的异画：datas 取上游，texts 整行复制 5 号库本体的"
-            "「原效果 / 新效果」对照与 ★ 环境标记，只换 id。另有 "
-            f"{len(mirror_items) - len(pending)} 张与现有内容逐列一致，不必写。",
+            f"> 本体在 5 号库的异画：datas 与 texts 都整行复制 5 号库本体"
+            "（含「原效果 / 新效果」对照与 ★ 环境标记），只换 id，alias 保留异画自己的指向。"
+            f"另有 {len(mirror_items) - len(pending)} 张与现有内容逐列一致，不必写。",
             "",
             "| 卡号 | 卡名 | 本体 | 触发 | 状态 |", "|---|---|---|---|---|",
         ]
-        for item in pending[:60]:
-            lines.append(f"| {item['id']} | {item['row']['name']} | {item['base']} | "
-                         f"{item['origin']} | "
-                         f"{mirror_label(item['mirror_state'], args.dry_run)} |")
+        lines += mirror_table(pending[:60])
         if len(pending) > 60:
-            lines.append(f"| … | | | | 共 {len(pending)} 张，已截断 |")
+            lines.append(f"| … | | | | 共 {len(pending)} 张，已截断（完整表见运行 Artifact） |")
         lines.append("")
     if ambiguous:
         lines += [
@@ -454,6 +501,13 @@ def main() -> int:
     print(shown)
     if args.report:
         Path(args.report).write_text(text, encoding="utf-8", newline="\n")
+    # 正文只放前 60 行，超出的落到 Artifact，PR 正文才不会因为一次大规模补齐而爆长
+    if args.detail_report and len(pending) > 60:
+        detail = [f"## 5 号库镜像待写（全量 {len(pending)} 张）", "",
+                  "| 卡号 | 卡名 | 本体 | 触发 | 状态 |", "|---|---|---|---|---|",
+                  *mirror_table(pending)]
+        Path(args.detail_report).write_text("\n".join(detail) + "\n",
+                                            encoding="utf-8", newline="\n")
     return 0
 
 
