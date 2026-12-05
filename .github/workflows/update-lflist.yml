@@ -147,7 +147,7 @@ jobs:
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --report /tmp/text.md \
-            --overlay-report /tmp/overlay.md \
+            --manual-report /tmp/manual-sync.md \
             --max-changes "${{ inputs.max_text || '200' }}" \
             --max-datas "${{ inputs.max_data || '300' }}"
 
@@ -169,7 +169,8 @@ jobs:
             --rules tools/lflist-rules.json \
             --pics TTT-MIX/pics \
             --deny tools/adopt-deny.txt \
-            --report /tmp/adopt.md
+            --report /tmp/adopt.md \
+            --manual-report /tmp/manual-adopt.md
 
       - name: 重建禁限表
         run: |
@@ -222,10 +223,21 @@ jobs:
         run: |
           set -euo pipefail
           {
-            # 覆盖层命中最要紧，放在最前面，避免维护者只看到长长的 diff 漏掉它
-            if [ -s /tmp/overlay.md ]; then
-              cat /tmp/overlay.md
+            # 两条人工待办（覆盖层命中 / 6 号库缺异画行）合成一节放最前面，
+            # 否则维护者会在一长串摘要里漏掉，或者要翻两个地方分别看
+            if [ -s /tmp/manual-sync.md ] || [ -s /tmp/manual-adopt.md ]; then
+              echo "## ⚠️ 需人工处理"
               echo
+              echo "> 下面这些本流程**不会自动改**，脚本也不猜语义，请人工逐项判断。"
+              echo
+              if [ -s /tmp/manual-sync.md ]; then
+                cat /tmp/manual-sync.md
+                echo
+              fi
+              if [ -s /tmp/manual-adopt.md ]; then
+                cat /tmp/manual-adopt.md
+                echo
+              fi
             fi
             # 合并即生效的副作用，紧跟其后说明
             if git status --porcelain -- tools/lflist-state.json | grep -q .; then
@@ -233,7 +245,7 @@ jobs:
               echo "> 之后的定时任务才会认为这个上游版本已同步。"
               echo
             fi
-            # 四份报告自带标题与摘要；明细表在脚本里已折叠
+            # 四份报告自带标题，正文里的明细是展开的，不再收进 <details>
             cat /tmp/normalize.md 2>/dev/null || echo "- 行尾统一未生成报告"
             echo
             cat /tmp/text.md 2>/dev/null || echo "- 卡片同步未生成报告"
@@ -242,13 +254,11 @@ jobs:
             echo
             cat /tmp/report.md
             echo
-            echo "<details><summary>改动文件</summary>"
+            echo "## 改动文件"
             echo
             echo '```'
             git status --porcelain
             echo '```'
-            echo
-            echo "</details>"
           } > /tmp/pr-body.md
           cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
 

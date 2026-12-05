@@ -124,12 +124,12 @@ def main() -> int:
 
     if details:
         sample = details[: args.samples]
-        lines += ["", f"<details><summary>样本（共 {len(details)} 张，列前 {len(sample)} 张）</summary>",
-                  "", "| 库 | 卡号 | 卡名 | 改前行尾 | 改后行尾 |", "|---|---|---|---|---|"]
+        lines += ["", f"#### 样本（共 {len(details)} 张，列前 {len(sample)} 张）", "",
+                  "> 统一行尾后同一张卡的可见文本完全相同，逐张 diff 只会是行尾噪音，"
+                  "所以只看有没有、不列内容差异。", "",
+                  "| 库 | 卡号 | 卡名 | 改前行尾 | 改后行尾 |", "|---|---|---|---|---|"]
         lines += [f"| {f} | {cid} | {nm} | {old} | CRLF |"
                   for f, cid, nm, old in sample]
-        lines += ["", "> 统一行尾后同一张卡的可见文本完全相同，逐张 diff 只会是行尾噪音。",
-                  "", "</details>"]
 
     text = "\n".join(lines).rstrip() + "\n"
     print(text)

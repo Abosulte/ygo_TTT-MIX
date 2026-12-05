@@ -13,7 +13,7 @@
 5 号库（源数对照）是唯一会被写入的覆盖层：只要异画的本体在 5 号库，就镜像一份过去，
 texts 整行复制 5 号库那张本体（含「原效果 / 新效果」对照与 ★ 环境标记），只换 id，
 datas 仍取上游。两处触发——本次新收录的异画，以及池内已有异画每轮补齐一次（修漂移）。
-4 号、6 号库一行都不写；本体在 6 号库却缺异画行的，只在报告里提示人工补。
+4 号、6 号库一行都不写；本体在 6 号库却缺异画行的，进 PR 顶部的「需人工处理」待办。
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from lflist_common import TYPE_TOKEN, norm
+from lflist_common import TYPE_TOKEN, manual_block, norm
 
 STATS = ("name", "type", "atk", "def", "level", "race", "attribute")
 # 只有这个源有异画图；ygoprodeck 对异画要么 404，要么给普通卡图，不能用来兜底。
@@ -189,6 +189,8 @@ def main() -> int:
     ap.add_argument("--max-adopt", type=int, default=80)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--report")
+    ap.add_argument("--manual-report",
+                    help="另存「需人工处理」小节（6 号库缺异画行），由工作流合并到 PR 最前面")
     args = ap.parse_args()
 
     rules_path = Path(args.rules).resolve()
@@ -328,6 +330,8 @@ def main() -> int:
     # 报告里待处理的排前面，截断时不会把要看的那几行截掉
     mirror_items.sort(key=lambda i: (i["mirror_state"] == "same", i["id"]))
     count_m = {s: sum(1 for i in mirror_items if i["mirror_state"] == s) for s in MIRROR_LABEL}
+    # 只念非零的分项，全零时说一句「无需写入」
+    mirror_brief = "、".join(f"{MIRROR_LABEL[s]} {n}" for s, n in count_m.items() if n) or "无需写入"
     lines = [
         "## 异画收录",
         "",
@@ -335,10 +339,9 @@ def main() -> int:
         (f"- 自动收录 {len(adopt)} 张（**超过单次上限 {args.max_adopt}，本次全部跳过**）"
          if over_limit else
          f"- 自动收录 {len(adopt)} 张（{'试运行' if args.dry_run else f'写入 {done} 张'}）"),
-        (f"- 5 号库镜像 {len(mirror_items)} 张（新写入 {count_m['new']}、已更新 {count_m['update']}、"
-         f"已存在一致 {count_m['same']}、跳过 {count_m['skip']}）"
+        (f"- 5 号库镜像 {len(mirror_items)} 张：{mirror_brief}"
          if mirror_path else "- 未登记 5 号库，不做镜像"),
-        (f"- 6 号库缺异画 {len(six_missing)} 张 → 需人工补（本流程不写 6 号库）"
+        (f"- 6 号库缺异画 {len(six_missing)} 张 → 待人工补（本流程不写 6 号库）"
          if hint_path else "- 未登记 6 号库，不做缺行检查"),
         f"- 存疑未收录 {len(ambiguous) + len(alias_only)} 张"
         f"（文本不同 {len(ambiguous)}，数据不同 {len(alias_only)}）→ 重建后三段禁用",
@@ -360,50 +363,34 @@ def main() -> int:
             "",
         ]
     if adopt:
-        lines += ["<details><summary>本次收录明细（%d 张）</summary>" % len(adopt), "",
-                  "| 卡号 | 卡名 | 本体 | 目标库 | 卡图状态 |", "|---|---|---|---|---|"]
+        lines += [f"### 本次收录（{len(adopt)} 张）", "",
+                  "| 卡号 | 卡名 | 本体 | 目标库 | 卡图 |", "|---|---|---|---|---|"]
         for item in adopt:
             lines.append(f"| {item['id']} | {item['row']['name']} | {item['base']} | "
                          f"{item['target'].name} | {item.get('pic', '')} |")
-        lines += ["", "</details>", ""]
+        lines.append("")
     # 池内补齐每轮全扫，绝大多数轮次全是「已存在一致」，只列真要写的行
     pending = [i for i in mirror_items if i["mirror_state"] in ("new", "update")]
     if pending:
         lines += [
-            "## 5 号库镜像",
+            f"### 5 号库镜像（{len(pending)} 张待写入）",
             "",
             f"> 本体在 5 号库的异画：datas 取上游，texts 整行复制 5 号库本体的"
-            "「原效果 / 新效果」对照与 ★ 环境标记，只换 id。下表只列需要写入的行"
-            f"（另有 {len(mirror_items) - len(pending)} 张已一致）。",
+            "「原效果 / 新效果」对照与 ★ 环境标记，只换 id。另有 "
+            f"{len(mirror_items) - len(pending)} 张与现有内容逐列一致，不必写。",
             "",
-            "<details><summary>待写入镜像（%d 张）</summary>" % len(pending), "",
-            "| 卡号 | 卡名 | 本体 | 写入目标 | 文本来源 | 触发 | 状态 |",
-            "|---|---|---|---|---|---|---|",
+            "| 卡号 | 卡名 | 本体 | 触发 | 状态 |", "|---|---|---|---|---|",
         ]
         for item in pending[:60]:
             lines.append(f"| {item['id']} | {item['row']['name']} | {item['base']} | "
-                         f"{mirror_path.name} | 5 号库本体 {item['base']} | "
                          f"{item['origin']} | "
                          f"{mirror_label(item['mirror_state'], args.dry_run)} |")
         if len(pending) > 60:
-            lines.append(f"| … | | | | | | 共 {len(pending)} 张，已截断 |")
-        lines += ["", "</details>", ""]
-    if six_missing:
-        lines += [
-            "## ⚠️ 6 号库缺异画（需人工补）",
-            "",
-            f"> 这些异画的本体在 6 号库（`{hint_path.name}`）里，6 号库却没有对应的异画行。"
-            "6 号库是人工维护的简中先行覆盖层，本流程**一行都不写**，是否补行请人工判断。",
-            "",
-            "| 卡号 | 卡名 | 6 号库本体 | 本体卡名 | 现状 |",
-            "|---|---|---|---|---|",
-        ]
-        for a in six_missing:
-            lines.append(f"| {a['id']} | {a['name']} | {a['base']} | {a['base_name']} | 缺异画行 |")
+            lines.append(f"| … | | | | 共 {len(pending)} 张，已截断 |")
         lines.append("")
     if ambiguous:
         lines += [
-            "## 存疑：数据全同但文本不同",
+            "### 存疑：数据全同但文本不同",
             "",
             "> 可能是官方改订文本，收进卡池会把新效果带进老环境。",
             "",
@@ -415,7 +402,7 @@ def main() -> int:
         lines.append("")
     if alias_only:
         lines += [
-            "## 存疑：alias 指向池内但数据不同",
+            "### 存疑：alias 指向池内但数据不同",
             "",
             "> 「规则上当作」某张卡使用的另一张卡，不是异画，进不进环境要人判断。",
             "",
@@ -428,7 +415,7 @@ def main() -> int:
         lines.append("")
     if mirror_only:
         lines += [
-            "## 需人工处理：本体只在 5 号库",
+            "### 未收录：本体只在 5 号库",
             "",
             "> 这些卡的 alias 指向 5 号库（源数对照）里的本体，而本体不在 1-3 号任何卡池。"
             "按现行口径**不收录**（异画只跟环境卡池走），要收必须人工把本体收进环境库，"
@@ -441,11 +428,30 @@ def main() -> int:
             lines.append(f"| {a['id']} | {a['name']} | {a['base']} | {a['base_name']} |")
         lines.append("")
     if pic_missing:
-        lines += ["## 卡图待补", ""] + pic_missing + [""]
+        lines += ["### 卡图待补", ""] + pic_missing + [""]
+
+    # 6 号库缺异画行是纯人工待办：给了 --manual-report 就交给工作流合并到 PR 最前面
+    frag = ""
+    if six_missing:
+        frag = "\n".join([
+            f"### 6 号库缺异画行（{len(six_missing)} 张）",
+            "",
+            f"这些异画的本体在 `{hint_path.name}` 里，6 号库却没有对应行。"
+            "6 号库是人工维护的简中先行覆盖层，本流程**一行都不写**，补不补由你判断。",
+            "",
+            "| 卡号 | 卡名 | 6 号库本体 | 本体卡名 |", "|---|---|---|---|",
+        ] + [f"| {a['id']} | {a['name']} | {a['base']} | {a['base_name']} |"
+             for a in six_missing])
 
     text = "\n".join(lines)
+    if args.manual_report:
+        Path(args.manual_report).write_text(frag + "\n" if frag else "",
+                                            encoding="utf-8", newline="\n")
+        shown = manual_block([frag]) + text
+    else:
+        text = shown = manual_block([frag]) + text
     print()
-    print(text)
+    print(shown)
     if args.report:
         Path(args.report).write_text(text, encoding="utf-8", newline="\n")
     return 0

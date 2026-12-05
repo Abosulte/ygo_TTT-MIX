@@ -19,6 +19,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from lflist_common import manual_block
+
 AI_PREFIX = "【AI专用卡】"
 MARK_RE = re.compile(r"\n*★[^\n]*环境\s*$")
 # 标记不在末尾（如有人手工追加了一行）时 split_desc 认不出它，这里留一份宽松匹配给守门用
@@ -97,19 +99,19 @@ def overlay_hits(planned, overlays) -> list[tuple[dict, str]]:
     return list(hits.values())
 
 
-def overlay_note(planned, overlays) -> str:
-    """贴在 PR 正文最前面的醒目汇总；没有命中就返回空串。"""
+def manual_fragment(planned, overlays) -> str:
+    """「需人工处理」里的覆盖层小节：本次改的卡同时也在 5/6 号库。没有命中返回空串。"""
     hit = overlay_hits(planned, overlays)
     if not hit:
         return ""
-    lines = ["## ⚠️ 覆盖层待人工审核", "",
-             f"本次同步有 **{len(hit)} 张卡**同时出现在 5/6 号覆盖层。"
-             "本步骤**不会修改这两个库的文本**，请人工判断是否同步对照库"
-             "（源数改效果 → `5_Neweffect`；简中先行 → `6_SC_Newtext`）。", "",
-             "| 卡号 | 卡名 | 覆盖层 | 本次改动 |", "|---|---|---|---|"]
+    lines = [f"### 覆盖层文本命中（{len(hit)} 张）", "",
+             "这些卡本次在 1-4 号库里改了，同时也在覆盖层里。覆盖层要不要跟着改由你判断"
+             "（源数改效果 → `5_Neweffect`；简中先行 → `6_SC_Newtext`），本流程不写这两库。",
+             "",
+             "| 卡号 | 卡名 | 所在覆盖层 | 本次改动 |", "|---|---|---|---|"]
     lines += [f"| {c['id']} | {c['name_new']} | {where} | {change_kinds(c)} |"
               for c, where in hit]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines)
 
 
 def data_cols(con: sqlite3.Connection) -> list[str]:
@@ -227,7 +229,8 @@ def render(planned, dry, over_text, over_data, max_text, max_data,
         t = sum(1 for c in i["changes"] if text_changed(c))
         d = sum(1 for c in i["changes"] if c["data_diffs"])
         if t or d:
-            lines.append(f"- {i['target'].name}：文本{done} {t} 张、字段{done} {d} 张")
+            parts = [f"文本{done} {t} 张" if t else "", f"字段{done} {d} 张" if d else ""]
+            lines.append(f"- {i['target'].name}：" + "、".join(p for p in parts if p))
     if not (t_ids or d_ids):
         lines.append("- 各卡池均已与上游一致，无改动")
     missing = sum(i["missing"] for i in planned)
@@ -262,7 +265,7 @@ def render(planned, dry, over_text, over_data, max_text, max_data,
                              f"{d['old']} → {d['new']}")
             lines.append("")
 
-        lines += ["<details><summary>逐行字段对照（%d 行）</summary>" % len(data_rows), "",
+        lines += [f"#### 逐行对照（{len(data_rows)} 行）", "",
                   "| 卡号 | 卡名 | 卡池 | 字段 | 改前 → 改后 |", "|---|---|---|---|---|"]
         for c, d in data_rows[:80]:
             flag = "⚠️ " if d["col"] in STAT_FIELDS else ""
@@ -270,7 +273,7 @@ def render(planned, dry, over_text, over_data, max_text, max_data,
                          f"{flag}`{d['col']}` | {d['old']} → {d['new']} |")
         if len(data_rows) > 80:
             lines.append(f"| … | | | | 共 {len(data_rows)} 行，已截断 |")
-        lines += ["", "</details>", ""]
+        lines.append("")
 
     text_changes = [c for i in planned for c in i["changes"] if text_changed(c)]
     if text_changes:
@@ -280,15 +283,14 @@ def render(planned, dry, over_text, over_data, max_text, max_data,
             lines.append(f"| {c['id']} | {c['name_new']} | {c['file']} | "
                          f"{'改' if c['name_new'] != c['name_old'] else '—'} | "
                          f"{'改' if c['desc_new'] != c['desc_old'] else '—'} |")
-        lines += ["", f"<details><summary>逐卡 diff（{len(text_changes)} 张）</summary>", ""]
+        lines += ["", f"#### 逐卡明细（{len(text_changes)} 张）", ""]
         for c in text_changes:
-            lines += [f"#### {c['id']} {c['name_new']}（{c['file']}）", ""]
+            lines += [f"**{c['id']} {c['name_new']}**（`{c['file']}`）"]
             if c["name_new"] != c["name_old"]:
-                lines.append(f"- 卡名：`{c['name_old']}` → `{c['name_new']}`")
+                lines += ["", f"- 卡名：`{c['name_old']}` → `{c['name_new']}`"]
             if c["desc_new"] != c["desc_old"]:
                 lines += ["", "```diff"] + diff_block(c["desc_old"], c["desc_new"]) + ["```"]
             lines.append("")
-        lines += ["</details>", ""]
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -298,8 +300,8 @@ def main() -> int:
     ap.add_argument("--cards", required=True, help="上游 cards.cdb")
     ap.add_argument("--rules", required=True, help="tools/lflist-rules.json")
     ap.add_argument("--report")
-    ap.add_argument("--overlay-report",
-                    help="另存一份「覆盖层待人工审核」汇总，贴到 PR 正文最前面")
+    ap.add_argument("--manual-report",
+                    help="另存一份「需人工处理」小节，由工作流与其他待办合并到 PR 正文最前面")
     ap.add_argument("--max-changes", type=int, default=200,
                     help="单次允许改动的文本张数上限，超过则整批不写库")
     ap.add_argument("--max-datas", type=int, default=300,
@@ -330,12 +332,13 @@ def main() -> int:
 
     text = render(planned, args.dry_run, over_text, over_data,
                   args.max_changes, args.max_datas, len(cards), Path(args.cards).name)
-    note = overlay_note(planned, overlays)
-    if args.overlay_report:
-        # 单独成文件贴到 PR 最前面；正文不再重复同一张表
-        Path(args.overlay_report).write_text(note, encoding="utf-8", newline="\n")
-    elif note:
-        text = note + "\n" + text
+    frag = manual_fragment(planned, overlays)
+    if args.manual_report:
+        # 单独成文件，工作流把它和异画那边的待办合成一节贴到最前面
+        Path(args.manual_report).write_text(frag + "\n" if frag else "",
+                                            encoding="utf-8", newline="\n")
+    else:
+        text = manual_block([frag]) + text
     print(text)
     if args.report:
         Path(args.report).write_text(text, encoding="utf-8", newline="\n")
