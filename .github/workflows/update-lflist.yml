@@ -291,7 +291,7 @@ jobs:
       - name: 上传报告明细
         # 明细没超限时脚本不写这两份文件，用 if-no-files-found: ignore 兜住
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: 报告明细
           path: /tmp/detail-*.md
