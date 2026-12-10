@@ -37,6 +37,7 @@ on:
       - "TTT-MIX/lflist.conf"
       - "tools/build_lflist.py"
       - "tools/adopt_cards.py"
+      - "tools/adopt-deny.txt"
       - "tools/sync_text.py"
       - "tools/normalize_text.py"
       - "tools/verify_text.py"
@@ -55,17 +56,23 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  MAX_DATA: ${{ inputs.max_data || '300' }}
+  MAX_NEW: ${{ inputs.max_new || '500' }}
+  MAX_TEXT: ${{ inputs.max_text || '200' }}
   UPSTREAM_REPO: mycard/ygopro-database
   UPSTREAM_PATH: locales/zh-CN/cards.cdb
 
 jobs:
   check:
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.gate.outputs.changed }}
       sha: ${{ steps.sha.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: 查上游提交号
         id: sha
@@ -106,9 +113,9 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
@@ -149,8 +156,8 @@ jobs:
             --report /tmp/text.md \
             --manual-report /tmp/manual-sync.md \
             --detail-report /tmp/detail-text.md \
-            --max-changes "${{ inputs.max_text || '200' }}" \
-            --max-datas "${{ inputs.max_data || '300' }}"
+            --max-changes "$MAX_TEXT" \
+            --max-datas "$MAX_DATA"
 
       - name: 卡片守门检查
         run: |
@@ -158,8 +165,8 @@ jobs:
             --cards /tmp/cards.cdb \
             --rules tools/lflist-rules.json \
             --baseline /tmp/text-baseline \
-            --max-changes "${{ inputs.max_text || '200' }}" \
-            --max-datas "${{ inputs.max_data || '300' }}"
+            --max-changes "$MAX_TEXT" \
+            --max-datas "$MAX_DATA"
 
       - name: 收录异画
         # 非 dispatch 时 inputs 为 null，不能与 false 比较
@@ -205,9 +212,14 @@ jobs:
             --rules tools/lflist-rules.json \
             --lflist TTT-MIX/lflist.conf \
             --baseline /tmp/lflist.baseline.conf \
-            --max-new "${{ inputs.max_new || '500' }}"
+            --max-new "$MAX_NEW"
+
+      # 机器人创建的 PR 可能不会触发另一个工作流，提交前直接验证成品。
+      - name: 验证更新后的完整卡包
+        run: python tools/pack_ypk.py --out "$RUNNER_TEMP/checked.ypk"
 
       - name: 记录同步状态
+        if: github.event_name != 'workflow_dispatch' || inputs.adopt
         run: |
           set -euo pipefail
           # 上游经常只改文本，重建结果没变；这时不写状态，避免生成一个只改 sha 的 PR。
@@ -237,6 +249,7 @@ jobs:
           PY
 
       - name: 汇总报告
+        if: success() || failure()
         run: |
           set -euo pipefail
           # 会写报告的步骤一定产出文件（内容可以为空），所以「文件不存在」只意味着步骤没跑。
@@ -291,7 +304,7 @@ jobs:
       - name: 上传报告明细
         # 明细没超限时脚本不写这两份文件，用 if-no-files-found: ignore 兜住
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: 报告明细
           path: /tmp/detail-*.md
@@ -300,7 +313,7 @@ jobs:
 
       - name: 开 PR
         if: inputs.dry_run != true
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           branch: bot/lflist
           delete-branch: true

@@ -5,13 +5,15 @@ on:
     branches: [main]
     paths:
       - "TTT-MIX/**"
-      - "tools/pack_ypk.py"
+      - "tools/*.py"
+      - "tests/**"
       - ".github/workflows/package-ypk.yml"
   pull_request:
     branches: [main]
     paths:
       - "TTT-MIX/**"
-      - "tools/pack_ypk.py"
+      - "tools/*.py"
+      - "tests/**"
       - ".github/workflows/package-ypk.yml"
   release:
     types: [published]
@@ -37,10 +39,10 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: ttt-mix-ypk-${{ github.ref }}
+  group: ttt-mix-ypk-${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || github.ref }}-${{ (github.event_name == 'release' || inputs.tag != '') && 'publish' || github.event_name }}
   # push/PR 连续提交时取消旧 run；release/dispatch 不取消，避免打断发布
   cancel-in-progress: ${{ github.event_name != 'release' && github.event_name != 'workflow_dispatch' }}
 
@@ -49,15 +51,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # 对比上一个 release 需要完整历史和 tag，否则拿不到直推提交
-          fetch-depth: 0
-          fetch-tags: true
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+
+      - name: Run regression tests
+        run: python -m unittest discover -s tests
 
       - name: Pack ypk
         run: python tools/pack_ypk.py --source TTT-MIX --out dist/TTT-MIX.ypk
@@ -66,9 +69,8 @@ jobs:
         run: cd dist && sha256sum TTT-MIX.ypk > TTT-MIX.ypk.sha256
 
       - name: Upload artifact
-        # push 留档；dispatch 留空 tag 时作为「只构建校验」的产物；release 事件不需要
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
-        uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: TTT-MIX-ypk
           path: dist/
@@ -76,14 +78,41 @@ jobs:
           # ypk 已压缩，不再做一次 gzip
           compression-level: 0
 
+  publish:
+    needs: pack
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
+          sparse-checkout: |
+            .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: TTT-MIX-ypk
+          path: dist
+      - name: Verify downloaded package
+        run: cd dist && sha256sum -c TTT-MIX.ypk.sha256
+
       - name: Verify tag commit
+        id: tag_check
         if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
           REQUIRE_TAG: ${{ github.event_name == 'release' }}
         run: |
           set -euo pipefail
-          if git fetch --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null; then
+          git check-ref-format "refs/tags/$TAG"
+          [[ "$TAG" != -* ]] || exit 1
+          # 查询失败必须中止，只有成功返回空结果才表示标签不存在。
+          remote=$(git ls-remote --refs origin "refs/tags/$TAG")
+          if [ -n "$remote" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            git fetch origin "+refs/tags/$TAG:refs/tags/$TAG"
             remote_sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
             if [ "$remote_sha" != "$GITHUB_SHA" ]; then
               echo "tag $TAG 指向 $remote_sha，但本次构建 commit 是 $GITHUB_SHA，拒绝发布"
@@ -106,13 +135,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
+          TAG_FOUND: ${{ steps.tag_check.outputs.found }}
           TITLE: ${{ inputs.title }}
           PRERELEASE: ${{ inputs.prerelease }}
           DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
           # 草稿 release 还没有 git tag，校验其 target_commitish
-          target=$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)
+          exists=false
+          if target=$(gh release view "$TAG" --json isDraft,targetCommitish --jq 'if .isDraft then .targetCommitish else "" end'); then
+            if [ -z "$target" ] && [ "$TAG_FOUND" != true ]; then
+              echo "已发布版本缺少已验证的标签，拒绝覆盖附件"
+              exit 1
+            fi
+            exists=true
+          fi
           if [ -n "$target" ] && [ "$target" != "$GITHUB_SHA" ]; then
             target_sha=$(git rev-parse --verify "$target^{commit}" 2>/dev/null || true)
             if [ -z "$target_sha" ]; then
@@ -138,7 +175,7 @@ jobs:
           EOF
           )
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if [ "$exists" = true ]; then
             echo "Release $TAG 已存在，校验通过后仅更新附件"
             gh release upload "$TAG" dist/TTT-MIX.ypk dist/TTT-MIX.ypk.sha256 --clobber
             exit 0
@@ -150,7 +187,7 @@ jobs:
             git fetch --tags --force origin "refs/tags/$prev:refs/tags/$prev" >/dev/null 2>&1 || true
             auto=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
               -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f previous_tag_name="$prev" -q .body)
-            range="$prev..HEAD"
+            range="refs/tags/$prev..HEAD"
           else
             auto=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
               -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -q .body)
@@ -159,13 +196,14 @@ jobs:
 
           # 收集没有关联 PR 的直接提交
           direct=""
+          commits=$(git log --pretty=%H "$range" --)
           while read -r sha; do
             [ -z "$sha" ] && continue
             pr_count=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" -q 'length' 2>/dev/null || echo 0)
             if [ "$pr_count" = "0" ]; then
               direct="${direct}- $(git log -1 --pretty=%s "$sha") (\`$(git rev-parse --short "$sha")\`)"$'\n'
             fi
-          done < <(git log --pretty=%H "$range")
+          done <<< "$commits"
 
           auto=$(AUTO="$auto" DIRECT="$direct" python - <<'PY'
           import os
