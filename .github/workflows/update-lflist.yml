@@ -6,6 +6,7 @@ name: 自动更新禁限卡表
 # 输出：有 diff 才开 PR（分支 bot/lflist），没 diff 什么都不做。
 # 上游脚本：Fluorohydride/ygopro-scripts 中与 TTT-MIX/script 同名的脚本相对上次基线有改动时，
 #       在报告顶部提醒并附 diff（只比上游新旧两版，不拿上游和本地脚本比内容）。
+# 孤儿脚本：TTT-MIX/script 里卡池（全部 *.cdb，含 alias 指向）没有对应卡片的脚本每次运行都删掉。
 
 on:
   schedule:
@@ -42,6 +43,7 @@ on:
       - "tools/adopt-deny.txt"
       - "tools/sync_text.py"
       - "tools/check_upstream_scripts.py"
+      - "tools/prune_orphan_scripts.py"
       - "tools/normalize_text.py"
       - "tools/verify_text.py"
       - "tools/verify_lflist.py"
@@ -104,6 +106,20 @@ jobs:
           fi
           echo "need=$need" >> "$GITHUB_OUTPUT"
 
+      - name: 探测孤儿脚本
+        id: orphans
+        run: |
+          set -euo pipefail
+          # 只查不删；读卡池失败时脚本自己返回非 0，一个文件都不会删
+          need=false
+          if out=$(python3 tools/prune_orphan_scripts.py --probe \
+              --scripts-dir TTT-MIX/script --cdb-dir TTT-MIX); then
+            need=$out
+          else
+            echo "::warning::孤儿脚本探测失败，本次不因孤儿脚本触发更新"
+          fi
+          echo "need=$need" >> "$GITHUB_OUTPUT"
+
       - name: 判断是否已同步
         id: gate
         run: |
@@ -125,7 +141,11 @@ jobs:
           if [ "${{ steps.scripts.outputs.need }}" = true ]; then
             echo "脚本：有同名脚本改动，或需要建立/重置基线"
           fi
-          if [ "$cards_same" = true ] && [ "${{ steps.scripts.outputs.need }}" != true ]; then
+          if [ "${{ steps.orphans.outputs.need }}" = true ]; then
+            echo "脚本：有卡池里没有对应卡片的脚本，需要清理"
+          fi
+          if [ "$cards_same" = true ] && [ "${{ steps.scripts.outputs.need }}" != true ] \
+              && [ "${{ steps.orphans.outputs.need }}" != true ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "跳过"
           else
@@ -224,6 +244,16 @@ jobs:
           # 人工待办文件保持空，汇总步骤按「有内容才出小节」处理
           : > /tmp/manual-adopt.md
 
+      - name: 清理无对应卡片的脚本
+        # 排在收录异画之后：上一步可能刚把卡写进 cdb，早于它跑会误删刚有卡号的脚本。
+        # 读卡池失败时脚本自己中止、一个文件都不删，这里不吞错误，让坏掉的 cdb 直接暴露。
+        run: |
+          python tools/prune_orphan_scripts.py \
+            --scripts-dir TTT-MIX/script \
+            --cdb-dir TTT-MIX \
+            --report /tmp/prune.md \
+            --result /tmp/prune-result.json
+
       - name: 重建禁限表
         run: |
           python tools/build_lflist.py \
@@ -267,14 +297,16 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import datetime, hashlib, json, os, pathlib, subprocess
+          import datetime, hashlib, json, pathlib, subprocess
           p = pathlib.Path("tools/lflist-state.json")
           old = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
           state = dict(old)
 
           # 上游经常只改文本，重建结果没变；卡池没改动就不动 cards_sha，避免只改 sha 的 PR。
+          # 路径要显式列出：删孤儿脚本也算 TTT-MIX 下的改动，但它不是卡池变化。
           pool_changed = bool(subprocess.check_output(
-              ["git", "status", "--porcelain", "--", "TTT-MIX"], text=True).strip())
+              ["git", "status", "--porcelain", "--",
+               "TTT-MIX/*.cdb", "TTT-MIX/lflist.conf", "TTT-MIX/pics"], text=True).strip())
           if pool_changed or not p.exists():
               state["upstream"] = "mycard/ygopro-database"
               state["cards_sha"] = "${{ needs.check.outputs.sha }}"
@@ -284,8 +316,7 @@ jobs:
           # 脚本基线只在有改动要提醒、首次建立或失效重置时推进；检查失败则原地不动，下一轮重试。
           r = pathlib.Path("/tmp/scripts-result.json")
           res = json.loads(r.read_text(encoding="utf-8")) if r.is_file() else {}
-          scripts_advanced = res.get("status") == "ok" and bool(res.get("advance"))
-          if scripts_advanced:
+          if res.get("status") == "ok" and res.get("advance"):
               state["scripts_upstream"] = res["upstream"]
               state["scripts_sha"] = res["head"]
 
@@ -297,12 +328,37 @@ jobs:
                   .strftime("%Y-%m-%dT%H:%M:%SZ")
               p.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
               print(json.dumps(state, ensure_ascii=False, indent=2))
+          PY
 
-          # 只有脚本提醒、卡池没动时，PR 标题要跟着换
+      - name: 决定 PR 标题
+        id: title
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, pathlib, subprocess
+          pool_changed = bool(subprocess.check_output(
+              ["git", "status", "--porcelain", "--",
+               "TTT-MIX/*.cdb", "TTT-MIX/lflist.conf", "TTT-MIX/pics"], text=True).strip())
+
+          def load(path):
+              p = pathlib.Path(path)
+              return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+
+          scripts = load("/tmp/scripts-result.json")
+          prune = load("/tmp/prune-result.json")
+          parts = []
+          if scripts.get("status") == "ok" and scripts.get("advance"):
+              parts.append("上游脚本改动提醒")
+          if prune.get("status") == "ok" and prune.get("orphans"):
+              parts.append("清理无对应卡片的脚本")
+
+          # 卡池动了就用常规标题；只有脚本侧的事才换标题，免得维护者以为卡池有更新
+          title = "自动更新卡池、效果文本与禁限表" if pool_changed or not parts else "、".join(parts)
           out = os.environ.get("GITHUB_OUTPUT")
           if out:
               with open(out, "a", encoding="utf-8") as fh:
-                  fh.write(f"only_scripts={'true' if scripts_advanced and not pool_changed else 'false'}\n")
+                  fh.write(f"title={title}\n")
+          print(title)
           PY
 
       - name: 汇总报告
@@ -341,6 +397,7 @@ jobs:
             fi
             # 各份报告自带标题，正文里的明细是展开的，不再收进 <details>
             emit /tmp/scripts.md "上游脚本检查：**步骤未运行，没有生成报告**"
+            emit /tmp/prune.md "清理无对应卡片的脚本：**步骤未运行，没有生成报告**"
             emit /tmp/normalize.md "行尾统一：**步骤未运行，没有生成报告**"
             emit /tmp/text.md "卡片同步：**步骤未运行，没有生成报告**"
             emit /tmp/adopt.md "异画收录：**步骤未运行，没有生成报告**"
@@ -379,10 +436,11 @@ jobs:
             TTT-MIX/lflist.conf
             TTT-MIX/*.cdb
             TTT-MIX/pics
+            TTT-MIX/script
             tools/lflist-state.json
           commit-message: |
-            ${{ steps.state.outputs.only_scripts == 'true' && '上游脚本改动提醒' || '自动更新卡池、效果文本与禁限表' }}（${{ github.run_id }}）
+            ${{ steps.title.outputs.title }}（${{ github.run_id }}）
 
             上游 cards.cdb ${{ needs.check.outputs.sha }}
-          title: "${{ steps.state.outputs.only_scripts == 'true' && '上游脚本改动提醒' || '自动更新卡池、效果文本与禁限表' }}"
+          title: "${{ steps.title.outputs.title }}"
           body-path: /tmp/pr-body.md
