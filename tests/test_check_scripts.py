@@ -1,15 +1,52 @@
 import sqlite3
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from tools.check_upstream_scripts import (
     SOURCE5_HINT,
+    CheckError,
     changed_scripts,
     diff_lines,
+    get,
+    latest_head,
     render_manual,
     source5_ids,
 )
+
+
+class RequestTests(unittest.TestCase):
+    url = "https://example.invalid/"
+
+    @patch("tools.check_upstream_scripts.time.sleep")
+    @patch("tools.check_upstream_scripts.urllib.request.urlopen")
+    def test_transient_errors_retry(self, request, sleep):
+        reply = MagicMock()
+        reply.__enter__.return_value.read.return_value = b"ok"
+        request.side_effect = [TimeoutError(), urllib.error.HTTPError(self.url, 503, "", {}, None), reply]
+        self.assertEqual(get(self.url), b"ok")
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("tools.check_upstream_scripts.time.sleep")
+    @patch("tools.check_upstream_scripts.urllib.request.urlopen")
+    def test_retry_budget_and_permanent_failures(self, request, sleep):
+        request.side_effect = urllib.error.URLError("timeout")
+        with self.assertRaises(CheckError):
+            get(self.url)
+        self.assertEqual(request.call_count, 3)
+        request.reset_mock()
+        request.side_effect = urllib.error.HTTPError(self.url, 404, "", {}, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            get(self.url)
+        self.assertEqual(request.call_count, 1)
+
+    def test_latest_head_rejects_invalid_response(self):
+        for value in ("a" * 40 + "\nneed=true", "g" * 40, None):
+            with patch("tools.check_upstream_scripts.api", return_value=[{"sha": value}]):
+                with self.assertRaises(CheckError):
+                    latest_head("u/r", None)
 
 
 def entry(name, kind="modified", diff=(), in_source5=False):

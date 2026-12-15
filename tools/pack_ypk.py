@@ -77,7 +77,14 @@ def pack(src: pathlib.Path, out: pathlib.Path):
     print(f"打包完成: {out} ({count} 个条目, {out.stat().st_size} 字节)")
 
 
+def require_sqlite():
+    if not all(hasattr(sqlite3.Connection, name) for name in ("serialize", "deserialize")):
+        raise SystemExit("打包和校验需要 Python 3.11 或更高版本，并且 SQLite 支持 serialize / deserialize。"
+                         "建议使用官方 Python 3.12。")
+
+
 def check_database(data: bytes):
+    require_sqlite()
     if not data.startswith(b"SQLite format 3\x00"):
         raise ValueError("不是 SQLite 数据库")
     db = sqlite3.connect(":memory:")
@@ -147,6 +154,7 @@ def main():
     ap.add_argument("--out", default="dist/TTT-MIX.ypk", help="输出 ypk")
     ap.add_argument("--verify", help="只校验已有 ypk")
     args = ap.parse_args()
+    require_sqlite()
     if args.verify:
         sys.exit(0 if verify(pathlib.Path(args.verify)) else 1)
     src = pathlib.Path(args.source)

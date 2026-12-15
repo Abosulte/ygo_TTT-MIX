@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import http.client
 import json
 import os
 import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,13 +41,20 @@ def get(url: str, token: str | None = None) -> bytes:
     headers = {"User-Agent": "ttt-mix-script-check"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as resp:
-            return resp.read()
-    except urllib.error.HTTPError:
-        raise  # 状态码交给调用方判断
-    except (urllib.error.URLError, OSError) as exc:
-        raise CheckError(f"请求 {url} 失败：{exc}") from exc
+    request = urllib.request.Request(url, headers=headers)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            # 404 / 422 由基线检查识别，权限错误等也不重试。
+            if attempt == 2 or not (exc.code in (408, 429) or 500 <= exc.code < 600):
+                raise
+            exc.close()
+        except (OSError, http.client.IncompleteRead) as exc:
+            if attempt == 2:
+                raise CheckError(f"请求 {url} 失败：{exc}") from exc
+        time.sleep(2 ** attempt)
 
 
 def api(url: str, token: str | None):
@@ -57,9 +66,10 @@ def api(url: str, token: str | None):
 
 def latest_head(repo: str, token: str | None) -> str:
     data = api(f"{API}/repos/{repo}/commits?per_page=1", token)
-    if not isinstance(data, list) or not data or not data[0].get("sha"):
-        raise CheckError(f"查询上游 {repo} 最新提交返回空")
-    return data[0]["sha"]
+    sha = data[0].get("sha") if isinstance(data, list) and data and isinstance(data[0], dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise CheckError(f"查询上游 {repo} 最新提交未返回有效 SHA")
+    return sha
 
 
 def fetch_tree(repo: str, sha: str, token: str | None, missing_ok: bool = False):
@@ -190,21 +200,21 @@ def render_manual(repo, base, head, entries) -> tuple[str, str]:
         lines.append(f"| `{e['name']}` | {KIND[e['kind']]} | {note} |")
     lines.append("")
 
-    used, truncated = 0, False
+    used, omitted, truncated = 0, 0, False
     detail = ["## 上游脚本检查：全量明细", ""]
     for e in entries:
         title = f"`{e['name']}` — 上游{KIND[e['kind']]}"
         hint = [f"{SOURCE5_HINT}。", ""] if e["in_source5"] else []
         detail += [f"### {title}", "", *hint, "```diff", *e["diff"], "```", ""]
+        if used >= DIFF_TOTAL:
+            omitted += 1
+            truncated = True
+            continue
         lines += [f"#### {title}", "", *hint]
         if not e["diff"]:
             lines += ["上游两版按文本 diff 没有差异（可能只改了空白或行尾）。", ""]
             continue
         room = min(DIFF_LINES, DIFF_TOTAL - used)
-        if room <= 0:
-            lines += ["> 正文 diff 预算已用完，完整 diff 见本次运行的 Artifact「报告明细」。", ""]
-            truncated = True
-            continue
         shown = e["diff"][:room]
         used += len(shown)
         if len(shown) < len(e["diff"]):
@@ -212,6 +222,8 @@ def render_manual(repo, base, head, entries) -> tuple[str, str]:
             shown.append(f"…（共 {len(e['diff'])} 行，已截断，完整版见 Artifact「报告明细」）")
         lines += ["```diff", *shown, "```", ""]
 
+    if omitted:
+        lines += [f"> 其余 {omitted} 个脚本的 diff 见本次运行的 Artifact「报告明细」。", ""]
     detail = "\n".join(detail) if truncated else ""
     return "\n".join(lines), f"{detail}\n" if detail else ""
 
@@ -261,6 +273,8 @@ def main(argv=None) -> int:
             print("true" if result["advance"] else "false")
             return 0
         entries = load_entries(changes, source5_ids(args.source5), args.upstream, base, head) if changes else []
+        result["reviews"] = [{"name": e["name"], "kind": KIND[e["kind"]], "in_source5": e["in_source5"]}
+                             for e in entries]
         summary = render_summary(args.upstream, base, head, len(names), entries, note)
         manual, detail = render_manual(args.upstream, base, head, entries)
     except (CheckError, urllib.error.HTTPError) as exc:
@@ -273,9 +287,9 @@ def main(argv=None) -> int:
 
     write(args.report, summary)
     write(args.manual_report, manual)
-    write(args.result, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     if detail:  # 没截断就不写，免得汇总步骤以为有明细要指向 Artifact
         write(args.detail_report, detail)
+    write(args.result, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(summary, end="")
     if result["error"]:
         print(f"[警告] 上游脚本检查失败：{result['error']}", file=sys.stderr)

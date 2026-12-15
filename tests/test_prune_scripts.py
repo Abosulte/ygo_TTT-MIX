@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -10,15 +11,21 @@ from tools.prune_orphan_scripts import PruneError, find_orphans, main, pool_card
 
 def run(argv):
     """跑 main 并吞掉它打到 stdout 的报告，免得测试输出被刷屏。"""
+    rules = Path(argv[argv.index("--cdb-dir") + 1]) / "rules.json"
+    if not rules.exists():
+        rules.write_text(json.dumps({"sections": [{"pools": ["1.cdb"]}], "aux": []}))
     with contextlib.redirect_stdout(io.StringIO()):
-        return main(argv)
+        return main([*argv, "--rules", str(rules)])
 
 
 def make_cdb(path: Path, rows, alias=True):
     con = sqlite3.connect(path)
-    con.execute("CREATE TABLE datas(id INTEGER PRIMARY KEY, alias INTEGER)")
-    con.executemany("INSERT INTO datas VALUES (?,?)",
-                    [(i, a if alias else 0) for i, a in rows])
+    if alias:
+        con.execute("CREATE TABLE datas(id INTEGER PRIMARY KEY, alias INTEGER)")
+        con.executemany("INSERT INTO datas VALUES (?,?)", rows)
+    else:
+        con.execute("CREATE TABLE datas(id INTEGER PRIMARY KEY)")
+        con.executemany("INSERT INTO datas VALUES (?)", [(i,) for i, _ in rows])
     con.commit()
     con.close()
 
@@ -52,6 +59,10 @@ class PoolCardIdsTests(unittest.TestCase):
             root = Path(tmp)
             make_cdb(root / "1.cdb", [(1, 0), (2, 0)], alias=False)
             self.assertEqual(pool_card_ids(root)[0], {1, 2})
+            rules = root / "rules.json"
+            rules.write_text(json.dumps({"sections": [{"pools": ["1.cdb"]}], "aux": []}))
+            with self.assertRaisesRegex(PruneError, "alias"):
+                pool_card_ids(root, rules)
 
     def test_no_cdb_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -119,6 +130,23 @@ class MainTests(unittest.TestCase):
             rc = run(["--scripts-dir", str(scripts_dir), "--cdb-dir", str(cdb_dir), "--probe"])
             self.assertEqual(rc, 0)
             self.assertTrue((scripts_dir / "c999.lua").exists())
+
+    def test_missing_one_registered_database_deletes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, cdb, scripts = self._sandbox(tmp, ["c999.lua"])
+            (cdb / "rules.json").write_text(json.dumps({
+                "sections": [{"pools": ["1.cdb"]}], "aux": ["missing.cdb"]}))
+            self.assertEqual(run(["--scripts-dir", str(scripts), "--cdb-dir", str(cdb)]), 1)
+            self.assertTrue((scripts / "c999.lua").exists())
+
+    def test_dry_run_lists_but_keeps_orphans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, cdb, scripts = self._sandbox(tmp, ["c999.lua"])
+            report = root / "preview.md"
+            self.assertEqual(run(["--scripts-dir", str(scripts), "--cdb-dir", str(cdb),
+                                  "--dry-run", "--report", str(report)]), 0)
+            self.assertIn("c999.lua", report.read_text(encoding="utf-8"))
+            self.assertTrue((scripts / "c999.lua").exists())
 
     def test_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:

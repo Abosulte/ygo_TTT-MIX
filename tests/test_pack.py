@@ -1,11 +1,20 @@
 import sqlite3
 import unittest
+from unittest.mock import patch
 
-from tools.pack_ypk import check_database
+from tools.pack_ypk import check_database, require_sqlite
+
+
+class RuntimeTests(unittest.TestCase):
+    def test_no_deserialize_gives_clear_error(self):
+        with patch.object(sqlite3, "Connection", object):
+            with self.assertRaisesRegex(SystemExit, "Python 3.11.*deserialize"):
+                require_sqlite()
 
 
 class DatabaseTests(unittest.TestCase):
     def setUp(self):
+        require_sqlite()
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         for table in ("datas", "texts"):

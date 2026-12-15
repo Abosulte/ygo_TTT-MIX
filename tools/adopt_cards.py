@@ -229,6 +229,7 @@ def main() -> int:
     ap.add_argument("--max-adopt", type=int, default=80)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--report")
+    ap.add_argument("--github-output", help="写入收录完成状态，超限跳过时保留下轮重试机会")
     ap.add_argument("--manual-report",
                     help="另存「需人工处理」小节（6 号库缺异画行），由工作流合并到 PR 最前面")
     ap.add_argument("--detail-report",
@@ -508,6 +509,9 @@ def main() -> int:
                   *mirror_table(pending)]
         Path(args.detail_report).write_text("\n".join(detail) + "\n",
                                             encoding="utf-8", newline="\n")
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as output:
+            print("complete=" + str(not over_limit and not args.dry_run).lower(), file=output)
     return 0
 
 
