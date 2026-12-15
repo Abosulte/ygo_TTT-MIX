@@ -44,12 +44,11 @@ def bounded_report(sections, directory, run_url):
 
 
 def assemble(directory, run_url, status):
-    def read(name, default=""):
-        path = directory / (name + ".md")
+    def read(path, default=""):
         return path.read_text(encoding="utf-8") if path.is_file() else default
 
     sections = []
-    reviews = Path("tools/script-review.md").read_text(encoding="utf-8")
+    reviews = read(Path("tools/script-review.md"))
     pending = sum(line.startswith("- [ ] ") for line in reviews.splitlines())
     if pending:
         sections.append(f"> `tools/script-review.md` 有 {pending} 项上游脚本待核对，合并不会自动勾选。")
@@ -57,11 +56,11 @@ def assemble(directory, run_url, status):
         sections.append("> 合并后 `tools/lflist-state.json` 中本次更新的同步记录生效。")
     if os.environ.get("CARDS_SHA"):
         sections.append(f"> 本次检查的上游卡库版本为 `{os.environ['CARDS_SHA']}`。")
-    manual = [read("manual-" + key) for key in ("scripts", "sync", "adopt")]
+    manual = [read(directory / f"manual-{key}.md") for key in ("scripts", "sync", "adopt")]
     if any(manual):
         sections.extend([MANUAL_HEAD, MANUAL_INTRO, *manual])
     for key, title in SECTIONS:
-        sections.append(read(key, f"- {title}：**步骤未运行，没有生成报告**"))
+        sections.append(read(directory / f"{key}.md", f"- {title}：**步骤未运行，没有生成报告**"))
     sections.append(f"## 改动文件\n\n```\n{status.rstrip()}\n```")
     return bounded_report(sections, directory, run_url)
 

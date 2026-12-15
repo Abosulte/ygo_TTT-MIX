@@ -111,7 +111,7 @@ def source5_ids(path) -> set[int]:
     if not p.is_file():
         raise CheckError(f"找不到源数卡库：{p}")
     try:
-        con = sqlite3.connect(p)
+        con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             return {int(r[0]) for r in con.execute("SELECT id FROM datas")}
         finally:

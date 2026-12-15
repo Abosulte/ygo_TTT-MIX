@@ -104,7 +104,7 @@ class ReportTests(unittest.TestCase):
 class Source5Tests(unittest.TestCase):
     def test_reads_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / "5.cdb"
+            p = Path(tmp) / "源数 #5.cdb"
             con = sqlite3.connect(p)
             con.execute("CREATE TABLE datas(id INTEGER PRIMARY KEY)")
             con.execute("INSERT INTO datas VALUES (14878871)")
@@ -113,8 +113,15 @@ class Source5Tests(unittest.TestCase):
             self.assertEqual(source5_ids(p), {14878871})
 
     def test_missing_file_is_an_error(self):
-        with self.assertRaises(Exception):
-            source5_ids("no-such.cdb")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(CheckError):
+            source5_ids(Path(tmp) / "no-such.cdb")
+
+    def test_does_not_recreate_database_if_it_disappears_after_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "5.cdb"
+            with patch.object(Path, "is_file", return_value=True), self.assertRaises(CheckError):
+                source5_ids(p)
+            self.assertFalse(p.exists())
 
 
 if __name__ == "__main__":

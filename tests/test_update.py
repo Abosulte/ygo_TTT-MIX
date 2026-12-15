@@ -2,12 +2,13 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
 from tools import update_state
 from tools.check_upstream_scripts import render_manual
-from tools.update_report import MAX_BYTES, bounded_report
+from tools.update_report import MAX_BYTES, assemble, bounded_report
 
 OLD = {"cards_sha": "1" * 40, "scripts_sha": "a" * 40, "generated_at": "yesterday"}
 CARDS = "2" * 40
@@ -81,8 +82,10 @@ class StateTests(unittest.TestCase):
                 plan(scripts={**SCRIPTS, **override})
 
     def test_closed_items_survive_and_noop_does_not_rewrite_state(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             root = Path(tmp)
+            (root / "TTT-MIX").mkdir()
+            (root / "TTT-MIX/lflist.conf").write_bytes(b"!test\n")
             state, reviews = root / "state", root / "reviews"
             state.write_text(json.dumps(OLD))
             reviews.write_text("- [x] c0.lua\n")
@@ -107,6 +110,22 @@ class StateTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def test_missing_reviews_keeps_failure_report(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            reports = Path("reports")
+            reports.mkdir()
+            (reports / "scripts.md").write_text("未能检查上游脚本", encoding="utf-8")
+            body = assemble(reports, "url", "")
+            self.assertIn("未能检查上游脚本", body)
+            self.assertIn("步骤未运行，没有生成报告", body)
+            self.assertNotIn("待核对", body)
+
+    def test_report_counts_only_open_reviews(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            Path("tools").mkdir()
+            Path("tools/script-review.md").write_text("- [x] c1.lua\n- [ ] c2.lua\n", encoding="utf-8")
+            self.assertIn("有 1 项上游脚本待核对", assemble(Path(tmp), "url", ""))
+
     def test_small_report_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
