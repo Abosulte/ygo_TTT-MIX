@@ -6,6 +6,7 @@
 import argparse
 import pathlib
 import re
+import sqlite3
 import sys
 import zipfile
 
@@ -76,6 +77,29 @@ def pack(src: pathlib.Path, out: pathlib.Path):
     print(f"打包完成: {out} ({count} 个条目, {out.stat().st_size} 字节)")
 
 
+def require_sqlite():
+    if not all(hasattr(sqlite3.Connection, name) for name in ("serialize", "deserialize")):
+        raise SystemExit("打包和校验需要 Python 3.11 或更高版本，并且 SQLite 支持 serialize / deserialize。"
+                         "建议使用官方 Python 3.12。")
+
+
+def check_database(data: bytes):
+    require_sqlite()
+    if not data.startswith(b"SQLite format 3\x00"):
+        raise ValueError("不是 SQLite 数据库")
+    db = sqlite3.connect(":memory:")
+    try:
+        db.deserialize(data)
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise ValueError("数据库完整性检查失败")
+        for table, other in (("datas", "texts"), ("texts", "datas")):
+            if db.execute(f"SELECT id FROM {table} EXCEPT SELECT id FROM {other} LIMIT 1").fetchone():
+                raise ValueError("datas 与 texts 的卡号不一致")
+    finally:
+        db.close()
+
+
 def verify(path: pathlib.Path) -> bool:
     ok = True
     with path.open("rb") as f:
@@ -98,10 +122,13 @@ def verify(path: pathlib.Path) -> bool:
             if n.startswith("/") or ".." in n.split("/") or "\\" in n:
                 print(f"错误: 非法路径 {n}")
                 ok = False
-        for cdb in ROOT_FILES:
-            if cdb.endswith(".cdb") and cdb in names and z.read(cdb)[:16] != b"SQLite format 3\x00":
-                print(f"错误: {cdb} 不是 SQLite 数据库")
-                ok = False
+        for cdb in names:
+            if cdb.endswith(".cdb"):
+                try:
+                    check_database(z.read(cdb))
+                except (ValueError, sqlite3.Error) as exc:
+                    print(f"错误: {cdb}: {exc}")
+                    ok = False
         for n in names:
             if n.startswith("pics/") and n.endswith(".jpg"):
                 if z.read(n)[:3] != b"\xff\xd8\xff":
@@ -127,6 +154,7 @@ def main():
     ap.add_argument("--out", default="dist/TTT-MIX.ypk", help="输出 ypk")
     ap.add_argument("--verify", help="只校验已有 ypk")
     args = ap.parse_args()
+    require_sqlite()
     if args.verify:
         sys.exit(0 if verify(pathlib.Path(args.verify)) else 1)
     src = pathlib.Path(args.source)
